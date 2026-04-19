@@ -158,8 +158,8 @@ function AppTabs() {
 }
 
 function RootApp() {
-  const { loading, user } = useAuth();
-  const { theme, settings, accentColorHex } = useAppSettings();
+  const { loading: authLoading, user } = useAuth();
+  const { theme, settings, accentColorHex, loading: settingsLoading } = useAppSettings();
 
   const navTheme = settings.darkMode
     ? {
@@ -187,7 +187,7 @@ function RootApp() {
         },
       };
 
-  if (loading) {
+  if (authLoading || settingsLoading) {
     return (
       <View
         style={{
@@ -212,7 +212,6 @@ function RootApp() {
 
   return <AppTabs />;
 }
-
 export default function App() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>

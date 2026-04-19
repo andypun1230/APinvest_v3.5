@@ -12,6 +12,7 @@
       "backgroundColor": "#ffffff"
     },
     "ios": {
+      "buildNumber": "3",
       "bundleIdentifier": "com.andypun.apinvest",
       "supportsTablet": true,
       "infoPlist": {

@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { translations, TranslationKey, AppLanguage } from '../i18n/translations';
+import { translations, TranslationKey } from '../i18n/translations';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 type AppSettings = {
@@ -19,13 +19,7 @@ type ThemeColors = {
 type SettingsContextType = {
   settings: AppSettings;
   loading: boolean;
-  theme: {
-    background: string;
-    card: string;
-    text: string;
-    subtext: string;
-    border: string;
-  };
+  theme: ThemeColors;
   accentColorHex: string;
   t: (key: TranslationKey) => string;
   setDarkMode: (value: boolean) => void;
@@ -71,9 +65,14 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let mounted = true;
+
     async function loadSettings() {
       try {
         const raw = await AsyncStorage.getItem(STORAGE_KEY);
+
+        if (!mounted) return;
+
         if (raw) {
           const parsed = JSON.parse(raw);
           setSettings({
@@ -85,11 +84,17 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
       } catch (e) {
         console.warn('Failed to load settings', e);
       } finally {
-        setLoading(false);
+        if (mounted) {
+          setLoading(false);
+        }
       }
     }
 
     loadSettings();
+
+    return () => {
+      mounted = false;
+    };
   }, []);
 
   async function save(next: AppSettings) {
@@ -104,19 +109,21 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
   const theme = settings.darkMode ? darkTheme : lightTheme;
   const accentColorHex = accentMap[settings.accentColor] || '#2563eb';
 
+  const t = (key: TranslationKey) => {
+    const lang = settings.language === 'Chinese' ? 'Chinese' : 'English';
+    return translations[lang]?.[key] ?? key;
+  };
+
   const value: SettingsContextType = useMemo(
-    
     () => ({
       settings,
       loading,
       theme,
       accentColorHex,
-      setDarkMode: (value: boolean) =>
-        save({ ...settings, darkMode: value }),
-      setAccentColor: (value: string) =>
-        save({ ...settings, accentColor: value }),
-      setLanguage: (value: string) =>
-        save({ ...settings, language: value }),
+      t,
+      setDarkMode: (value: boolean) => save({ ...settings, darkMode: value }),
+      setAccentColor: (value: string) => save({ ...settings, accentColor: value }),
+      setLanguage: (value: string) => save({ ...settings, language: value }),
     }),
     [settings, loading, theme, accentColorHex]
   );

@@ -51,7 +51,7 @@ const bookmarkColors = [
 ];
 
 export default function StockDetailScreen({ route, navigation }: any) {
-  const { user } = useAuth();
+  const { user, session } = useAuth();
 const USER_ID = user?.id;
   const { ticker } = route.params;
   const { theme, accentColorHex } = useAppSettings();
@@ -175,23 +175,30 @@ const USER_ID = user?.id;
   }
 
   async function saveToWatchlist() {
-    
     if (!stock) return;
-    if (!USER_ID) {
+  
+    if (!USER_ID || !session?.access_token) {
       setSaveMessage('Please log in first.');
       return;
     }
-
+  
     try {
       setSaveLoading(true);
       setSaveMessage(null);
-
-      await axios.post(`${API_BASE_URL}/api/watchlist`, {
-        userId: USER_ID,
-        ticker: stock.ticker,
-        bookmarkColor,
-      });
-
+  
+      await axios.post(
+        `${API_BASE_URL}/api/watchlist`,
+        {
+          ticker: stock.ticker,
+          bookmarkColor,
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${session.access_token}`,
+          },
+        }
+      );
+  
       setSaveMessage('Saved to watchlist');
     } catch (e) {
       console.warn(e);
