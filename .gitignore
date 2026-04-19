@@ -1,0 +1,17 @@
+# env files
+.env
+.env.local
+.env.*.local
+
+# node / build
+node_modules/
+.next/
+.expo/
+dist/
+build/
+
+# IDE
+.idea/
+
+# macOS
+.DS_Store

@@ -1,0 +1,137 @@
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { translations, TranslationKey, AppLanguage } from '../i18n/translations';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
+type AppSettings = {
+  darkMode: boolean;
+  accentColor: string;
+  language: string;
+};
+
+type ThemeColors = {
+  background: string;
+  card: string;
+  text: string;
+  subtext: string;
+  border: string;
+};
+
+type SettingsContextType = {
+  settings: AppSettings;
+  loading: boolean;
+  theme: {
+    background: string;
+    card: string;
+    text: string;
+    subtext: string;
+    border: string;
+  };
+  accentColorHex: string;
+  t: (key: TranslationKey) => string;
+  setDarkMode: (value: boolean) => void;
+  setAccentColor: (value: string) => void;
+  setLanguage: (value: string) => void;
+};
+
+const DEFAULT_SETTINGS: AppSettings = {
+  darkMode: false,
+  accentColor: 'blue',
+  language: 'English',
+};
+
+const lightTheme: ThemeColors = {
+  background: '#f4f7fb',
+  card: '#ffffff',
+  text: '#111827',
+  subtext: '#6b7280',
+  border: '#edf1f5',
+};
+
+const darkTheme: ThemeColors = {
+  background: '#0f172a',
+  card: '#1f2937',
+  text: '#f9fafb',
+  subtext: '#9ca3af',
+  border: '#374151',
+};
+
+const accentMap: Record<string, string> = {
+  blue: '#2563eb',
+  green: '#16a34a',
+  purple: '#7c3aed',
+  red: '#ef4444',
+};
+
+const SettingsContext = createContext<SettingsContextType | undefined>(undefined);
+
+const STORAGE_KEY = 'app_settings';
+
+export function SettingsProvider({ children }: { children: React.ReactNode }) {
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    async function loadSettings() {
+      try {
+        const raw = await AsyncStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          setSettings({
+            darkMode: parsed.darkMode ?? DEFAULT_SETTINGS.darkMode,
+            accentColor: parsed.accentColor ?? DEFAULT_SETTINGS.accentColor,
+            language: parsed.language ?? DEFAULT_SETTINGS.language,
+          });
+        }
+      } catch (e) {
+        console.warn('Failed to load settings', e);
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    loadSettings();
+  }, []);
+
+  async function save(next: AppSettings) {
+    try {
+      setSettings(next);
+      await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    } catch (e) {
+      console.warn('Failed to save settings', e);
+    }
+  }
+
+  const theme = settings.darkMode ? darkTheme : lightTheme;
+  const accentColorHex = accentMap[settings.accentColor] || '#2563eb';
+
+  const value: SettingsContextType = useMemo(
+    
+    () => ({
+      settings,
+      loading,
+      theme,
+      accentColorHex,
+      setDarkMode: (value: boolean) =>
+        save({ ...settings, darkMode: value }),
+      setAccentColor: (value: string) =>
+        save({ ...settings, accentColor: value }),
+      setLanguage: (value: string) =>
+        save({ ...settings, language: value }),
+    }),
+    [settings, loading, theme, accentColorHex]
+  );
+
+  return (
+    <SettingsContext.Provider value={value}>
+      {children}
+    </SettingsContext.Provider>
+  );
+}
+
+export function useAppSettings() {
+  const ctx = useContext(SettingsContext);
+  if (!ctx) {
+    throw new Error('useAppSettings must be used inside SettingsProvider');
+  }
+  return ctx;
+}
