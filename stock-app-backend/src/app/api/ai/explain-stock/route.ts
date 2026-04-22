@@ -3,18 +3,20 @@ import {
   generateAiTakeaway,
   generateBeginnerView,
 } from '../../../../services/ai.service';
+import { normalizeAppLanguage } from '../../../../lib/i18n/app-language';
 
 export async function POST(request: Request) {
   try {
     const body = await request.json();
     const { name, industry, mode } = body;
+    const language = normalizeAppLanguage(body?.language);
 
     let text = '';
 
     if (mode === 'beginner') {
-      text = await generateBeginnerView(name, industry);
+      text = await generateBeginnerView(name, industry, language);
     } else {
-      text = await generateAiTakeaway(name, industry);
+      text = await generateAiTakeaway(name, industry, language);
     }
 
     return NextResponse.json({ text });

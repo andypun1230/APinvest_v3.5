@@ -2,6 +2,19 @@ import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '../../../lib/supabase';
 import { getUserFromAuthHeader } from '../../../lib/auth';
 import { searchStocks } from '../../../services/stocks.service';
+import {
+  buildCuratedStockCatalog,
+  getCachedTickerNameMap,
+} from '../../../lib/rankings/curatedStockCatalog';
+
+type WatchlistRow = {
+  id: string;
+  user_id: string;
+  ticker: string;
+  bookmark_color: string | null;
+  created_at: string;
+  sort_order?: number | null;
+};
 
 export async function GET(request: Request) {
   try {
@@ -19,7 +32,30 @@ export async function GET(request: Request) {
       throw error;
     }
 
-    return NextResponse.json(data || []);
+    const rows = ((data || []) as WatchlistRow[]).map((row) => ({
+      ...row,
+      ticker: row.ticker.toUpperCase(),
+      bookmark_color: row.bookmark_color || 'blue',
+    }));
+
+    const curatedCatalog = buildCuratedStockCatalog();
+    const curatedByTicker = new Map(
+      curatedCatalog.map((item) => [item.ticker.toUpperCase(), item])
+    );
+    const nameMap = await getCachedTickerNameMap();
+
+    return NextResponse.json(
+      rows.map((row) => {
+        const metadata = curatedByTicker.get(row.ticker);
+
+        return {
+          ...row,
+          company_name: nameMap.get(row.ticker) || row.ticker,
+          tag: metadata?.themeNames?.[0] || metadata?.industryGroups?.[0] || null,
+          sector_name: metadata?.sectorNames?.[0] || null,
+        };
+      })
+    );
   } catch (e: any) {
     console.error('GET /api/watchlist failed:', e);
     return NextResponse.json({ error: e.message }, { status: 401 });

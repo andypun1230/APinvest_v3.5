@@ -10,6 +10,7 @@ export async function GET(
     const summary = await getStockSummary(ticker);
     return NextResponse.json(summary.news);
   } catch (e: any) {
-    return NextResponse.json({ error: e.message }, { status: 500 });
+    console.warn('Stock news route fell back to an empty response:', e);
+    return NextResponse.json([]);
   }
 }

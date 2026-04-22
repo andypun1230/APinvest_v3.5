@@ -11,6 +11,13 @@ export async function GET(
     const { trend, strength, risk, momentum } = summary;
     return NextResponse.json({ trend, strength, risk, momentum });
   } catch (e: any) {
-    return NextResponse.json({ error: e.message }, { status: 500 });
+    console.warn('Stock score route fell back to neutral defaults:', e);
+    return NextResponse.json({
+      trend: 'mixed',
+      strength: 1,
+      risk: 2,
+      momentum: 'mixed',
+      partial: true,
+    });
   }
 }

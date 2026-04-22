@@ -6,6 +6,12 @@ export const translations = {
       chat: 'Chat',
       watchlist: 'Watchlist',
       settings: 'Settings',
+      profile: 'Profile',
+      login: 'Login',
+      createAccount: 'Create account',
+      signUp: 'Sign up',
+      email: 'Email',
+      password: 'Password',
   
       loading: 'Loading...',
       refresh: 'Refresh',
@@ -77,6 +83,8 @@ export const translations = {
       language: 'Language',
       languageHint: 'Choose your app language',
       settingsSubtitle: 'Control your app appearance and basic preferences.',
+      notifications: 'Notifications',
+      notificationCenterSoon: 'Notification center is coming soon.',
   
       discoverTitle: 'Find stocks that match your style',
       discoverSubtitle: 'Choose risk, pick a theme, then explore only the industry groups that match it.',
@@ -107,6 +115,12 @@ export const translations = {
       chat: '聊天',
       watchlist: '自選股',
       settings: '設定',
+      profile: '個人資料',
+      login: '登入',
+      createAccount: '建立帳戶',
+      signUp: '註冊',
+      email: '電郵',
+      password: '密碼',
   
       loading: '載入中...',
       refresh: '重新整理',
@@ -178,6 +192,8 @@ export const translations = {
       language: '語言',
       languageHint: '選擇應用程式語言',
       settingsSubtitle: '控制應用程式外觀及基本偏好設定。',
+      notifications: '通知',
+      notificationCenterSoon: '通知中心即將推出。',
   
       discoverTitle: '找出適合你的股票',
       discoverSubtitle: '先選風險，再選主題，然後只探索與主題相關的行業分類。',

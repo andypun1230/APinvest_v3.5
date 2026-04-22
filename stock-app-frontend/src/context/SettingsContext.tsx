@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { translations, TranslationKey } from '../i18n/translations';
+import { AppLanguage, translations, TranslationKey } from '../i18n/translations';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 type AppSettings = {
@@ -21,6 +21,8 @@ type SettingsContextType = {
   loading: boolean;
   theme: ThemeColors;
   accentColorHex: string;
+  language: AppLanguage;
+  isTraditionalChinese: boolean;
   t: (key: TranslationKey) => string;
   setDarkMode: (value: boolean) => void;
   setAccentColor: (value: string) => void;
@@ -60,6 +62,14 @@ const SettingsContext = createContext<SettingsContextType | undefined>(undefined
 
 const STORAGE_KEY = 'app_settings';
 
+function normalizeLanguage(value?: string | null): AppLanguage {
+  if (value === '繁體中文' || value === 'Chinese') {
+    return '繁體中文';
+  }
+
+  return 'English';
+}
+
 export function SettingsProvider({ children }: { children: React.ReactNode }) {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [loading, setLoading] = useState(true);
@@ -78,7 +88,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
           setSettings({
             darkMode: parsed.darkMode ?? DEFAULT_SETTINGS.darkMode,
             accentColor: parsed.accentColor ?? DEFAULT_SETTINGS.accentColor,
-            language: parsed.language ?? DEFAULT_SETTINGS.language,
+            language: normalizeLanguage(parsed.language),
           });
         }
       } catch (e) {
@@ -108,9 +118,11 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
 
   const theme = settings.darkMode ? darkTheme : lightTheme;
   const accentColorHex = accentMap[settings.accentColor] || '#2563eb';
+  const language = normalizeLanguage(settings.language);
+  const isTraditionalChinese = language === '繁體中文';
 
   const t = (key: TranslationKey) => {
-    const lang = settings.language === 'Chinese' ? 'Chinese' : 'English';
+    const lang = language;
     return translations[lang]?.[key] ?? key;
   };
 
@@ -120,12 +132,14 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
       loading,
       theme,
       accentColorHex,
+      language,
+      isTraditionalChinese,
       t,
       setDarkMode: (value: boolean) => save({ ...settings, darkMode: value }),
       setAccentColor: (value: string) => save({ ...settings, accentColor: value }),
-      setLanguage: (value: string) => save({ ...settings, language: value }),
+      setLanguage: (value: string) => save({ ...settings, language: normalizeLanguage(value) }),
     }),
-    [settings, loading, theme, accentColorHex]
+    [settings, loading, theme, accentColorHex, language, isTraditionalChinese]
   );
 
   return (

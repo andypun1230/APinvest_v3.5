@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
-import { finnhubRequest } from '../../../../lib/finnhub';
+import { fetchQuotesLimited } from '../../../../lib/api/fetchQuotesLimited';
+import { fetchQuoteSnapshot } from '../../../../lib/api/quoteSnapshot';
+import { QUOTE_PRIMARY_TIMEOUT_MS } from '../../../../lib/api/quoteProviderConfig';
 
 export async function GET(request: Request) {
   try {
@@ -16,25 +18,27 @@ export async function GET(request: Request) {
       return NextResponse.json([]);
     }
 
-    const results = [];
+    const { results: quotes, failedTickers } = await fetchQuotesLimited({
+      tickers,
+      fetcher: (ticker) =>
+        fetchQuoteSnapshot(ticker, {
+          allowFallback: false,
+          timeoutMs: QUOTE_PRIMARY_TIMEOUT_MS,
+          retries: 0,
+          routeLabel: 'watchlist-quotes',
+        }),
+      concurrency: 3,
+      label: 'watchlist quote',
+    });
 
-    for (const ticker of tickers) {
-      try {
-        const quote = await finnhubRequest('quote', { symbol: ticker });
-
-        results.push({
-          ticker,
-          price: typeof quote?.c === 'number' ? quote.c : 0,
-          changePercent: typeof quote?.dp === 'number' ? quote.dp : 0,
-        });
-      } catch (e) {
-        results.push({
-          ticker,
-          price: 0,
-          changePercent: 0,
-        });
-      }
-    }
+    const results = [
+      ...quotes,
+      ...failedTickers.map((ticker) => ({
+        ticker,
+        price: 0,
+        changePercent: 0,
+      })),
+    ];
 
     return NextResponse.json(results);
   } catch (e: any) {

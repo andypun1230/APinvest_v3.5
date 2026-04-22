@@ -8,6 +8,7 @@ import {
   ActivityIndicator,
   ScrollView,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAppSettings } from '../context/SettingsContext';
 
 const colorOptions = [
@@ -28,14 +29,27 @@ export default function SettingsScreen() {
     setLanguage,
     theme,
     accentColorHex,
+    t,
+    isTraditionalChinese,
   } = useAppSettings();
+  const insets = useSafeAreaInsets();
+  const tabBarClearance = Math.max(insets.bottom, 10) + 64 + 18;
 
   if (loading) {
     return (
-      <View style={[styles.centerState, { backgroundColor: theme.background }]}>
+      <View
+        style={[
+          styles.centerState,
+          {
+            backgroundColor: theme.background,
+            paddingTop: 18,
+            paddingBottom: Math.max(insets.bottom, 20),
+          },
+        ]}
+      >
         <ActivityIndicator size="large" color={accentColorHex} />
         <Text style={[styles.loadingText, { color: theme.subtext }]}>
-          Loading settings...
+          {t('loading')}
         </Text>
       </View>
     );
@@ -44,23 +58,27 @@ export default function SettingsScreen() {
   return (
     <ScrollView
       style={[styles.container, { backgroundColor: theme.background }]}
-      contentContainerStyle={styles.contentContainer}
+      contentContainerStyle={[
+        styles.contentContainer,
+        { paddingBottom: tabBarClearance + 24 },
+      ]}
+      scrollIndicatorInsets={{ bottom: tabBarClearance }}
     >
       <View style={[styles.heroCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-        <Text style={[styles.heroTitle, { color: theme.text }]}>Settings</Text>
+        <Text style={[styles.heroTitle, { color: theme.text }]}>{t('settings')}</Text>
         <Text style={[styles.heroSubtitle, { color: theme.subtext }]}>
-          Control your app appearance, preferences, and app information.
+          {t('settingsSubtitle')}
         </Text>
       </View>
 
       <View style={[styles.sectionCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>Basic</Text>
+        <Text style={[styles.sectionTitle, { color: theme.text }]}>{t('settingsBasic')}</Text>
 
         <View style={styles.settingRow}>
           <View style={styles.settingTextBlock}>
-            <Text style={[styles.settingLabel, { color: theme.text }]}>Dark mode</Text>
+            <Text style={[styles.settingLabel, { color: theme.text }]}>{t('darkMode')}</Text>
             <Text style={[styles.settingHint, { color: theme.subtext }]}>
-              Toggle app appearance preference
+              {t('darkModeHint')}
             </Text>
           </View>
           <Switch value={settings.darkMode} onValueChange={setDarkMode} />
@@ -68,9 +86,9 @@ export default function SettingsScreen() {
 
         <View style={[styles.divider, { backgroundColor: theme.border }]} />
 
-        <Text style={[styles.settingLabel, { color: theme.text }]}>App theme / color</Text>
+        <Text style={[styles.settingLabel, { color: theme.text }]}>{t('appThemeColor')}</Text>
         <Text style={[styles.settingHint, { color: theme.subtext }]}>
-          Choose your preferred accent color
+          {t('appThemeColorHint')}
         </Text>
 
         <View style={styles.colorRow}>
@@ -89,9 +107,9 @@ export default function SettingsScreen() {
 
         <View style={[styles.divider, { backgroundColor: theme.border }]} />
 
-        <Text style={[styles.settingLabel, { color: theme.text }]}>Language</Text>
+        <Text style={[styles.settingLabel, { color: theme.text }]}>{t('language')}</Text>
         <Text style={[styles.settingHint, { color: theme.subtext }]}>
-          Choose your app language
+          {t('languageHint')}
         </Text>
 
         <View style={styles.optionWrap}>
@@ -123,38 +141,48 @@ export default function SettingsScreen() {
       </View>
 
       <View style={[styles.sectionCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>Disclaimer</Text>
+        <Text style={[styles.sectionTitle, { color: theme.text }]}>
+          {isTraditionalChinese ? '免責聲明' : 'Disclaimer'}
+        </Text>
         <Text style={[styles.infoText, { color: theme.subtext }]}>
-          This app is for educational and informational purposes only. It does not
-          provide investment advice, recommendations, or guarantees of future
-          performance. Users should do their own research and use independent
-          judgment before making any financial decisions.
+          {isTraditionalChinese
+            ? '本應用程式僅供教學及資訊用途，並不提供投資建議、推薦或對未來表現作出保證。使用者在作出任何財務決定前，應自行研究並作出獨立判斷。'
+            : 'This app is for educational and informational purposes only. It does not provide investment advice, recommendations, or guarantees of future performance. Users should do their own research and use independent judgment before making any financial decisions.'}
         </Text>
       </View>
 
       <View style={[styles.sectionCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>About app</Text>
+        <Text style={[styles.sectionTitle, { color: theme.text }]}>
+          {isTraditionalChinese ? '關於應用程式' : 'About app'}
+        </Text>
         <Text style={[styles.infoText, { color: theme.subtext }]}>
-          This app is designed to help beginners explore stocks, understand market
-          themes, and learn about investing concepts in simple language. The goal is
-          to make stock discovery and market education easier to understand without
-          overwhelming users with jargon.
+          {isTraditionalChinese
+            ? '此應用程式旨在幫助初學者探索股票、了解市場主題，並以簡單語言學習投資概念。目標是在不堆砌術語的情況下，讓股票發掘和市場教育更容易理解。'
+            : 'This app is designed to help beginners explore stocks, understand market themes, and learn about investing concepts in simple language. The goal is to make stock discovery and market education easier to understand without overwhelming users with jargon.'}
         </Text>
       </View>
 
       <View style={[styles.sectionCard, { backgroundColor: theme.card, borderColor: theme.border }]}>
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>Version info</Text>
+        <Text style={[styles.sectionTitle, { color: theme.text }]}>
+          {isTraditionalChinese ? '版本資訊' : 'Version info'}
+        </Text>
 
         <View style={styles.versionRow}>
-          <Text style={[styles.versionLabel, { color: theme.text }]}>App version</Text>
-          <Text style={[styles.versionValue, { color: theme.subtext }]}>0.1.0</Text>
+          <Text style={[styles.versionLabel, { color: theme.text }]}>
+            {isTraditionalChinese ? '應用版本' : 'App version'}
+          </Text>
+          <Text style={[styles.versionValue, { color: theme.subtext }]}>2.1.0</Text>
         </View>
 
         <View style={[styles.divider, { backgroundColor: theme.border }]} />
 
         <View style={styles.versionRow}>
-          <Text style={[styles.versionLabel, { color: theme.text }]}>Build stage</Text>
-          <Text style={[styles.versionValue, { color: theme.subtext }]}>MVP / Testing</Text>
+          <Text style={[styles.versionLabel, { color: theme.text }]}>
+            {isTraditionalChinese ? '開發階段' : 'Improve stage'}
+          </Text>
+          <Text style={[styles.versionValue, { color: theme.subtext }]}>
+            {isTraditionalChinese ? 'MVP / 測試中' : 'MVP / Testing'}
+          </Text>
         </View>
       </View>
     </ScrollView>
@@ -167,7 +195,6 @@ const styles = StyleSheet.create({
   },
   contentContainer: {
     padding: 18,
-    paddingBottom: 28,
   },
   centerState: {
     flex: 1,

@@ -7,12 +7,14 @@ import {
   Pressable,
   ActivityIndicator,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../context/AuthContext';
 import { useAppSettings } from '../context/SettingsContext';
 
 export default function AuthScreen() {
   const { signIn, signUp } = useAuth();
-  const { theme, accentColorHex } = useAppSettings();
+  const { theme, accentColorHex, isTraditionalChinese, t } = useAppSettings();
+  const insets = useSafeAreaInsets();
 
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [email, setEmail] = useState('');
@@ -36,7 +38,11 @@ export default function AuthScreen() {
       }
 
       if (mode === 'signup') {
-        setMessage('Account created. Check your email if confirmation is required.');
+        setMessage(
+          isTraditionalChinese
+            ? '帳戶已建立。如需要確認，請檢查你的電郵。'
+            : 'Account created. Check your email if confirmation is required.'
+        );
       }
     } finally {
       setLoading(false);
@@ -44,7 +50,16 @@ export default function AuthScreen() {
   }
 
   return (
-    <View style={[styles.container, { backgroundColor: theme.background }]}>
+    <View
+      style={[
+        styles.container,
+        {
+          backgroundColor: theme.background,
+          paddingTop: Math.max(insets.top, 20),
+          paddingBottom: Math.max(insets.bottom, 20),
+        },
+      ]}
+    >
       <View
         style={[
           styles.card,
@@ -52,10 +67,12 @@ export default function AuthScreen() {
         ]}
       >
         <Text style={[styles.title, { color: theme.text }]}>
-          {mode === 'login' ? 'Login' : 'Create account'}
+          {mode === 'login' ? t('login') : t('createAccount')}
         </Text>
         <Text style={[styles.subtitle, { color: theme.subtext }]}>
-          Sign in to save your watchlist and settings to your account later.
+          {isTraditionalChinese
+            ? '登入後即可將自選股和設定儲存到你的帳戶。'
+            : 'Sign in to save your watchlist and settings to your account later.'}
         </Text>
 
         <TextInput
@@ -67,7 +84,7 @@ export default function AuthScreen() {
               color: theme.text,
             },
           ]}
-          placeholder="Email"
+          placeholder={t('email')}
           placeholderTextColor={theme.subtext}
           autoCapitalize="none"
           keyboardType="email-address"
@@ -84,7 +101,7 @@ export default function AuthScreen() {
               color: theme.text,
             },
           ]}
-          placeholder="Password"
+          placeholder={t('password')}
           placeholderTextColor={theme.subtext}
           secureTextEntry
           value={password}
@@ -99,9 +116,9 @@ export default function AuthScreen() {
           {loading ? (
             <ActivityIndicator color="#ffffff" />
           ) : (
-            <Text style={styles.primaryButtonText}>
-              {mode === 'login' ? 'Login' : 'Sign up'}
-            </Text>
+              <Text style={styles.primaryButtonText}>
+                {mode === 'login' ? t('login') : t('signUp')}
+              </Text>
           )}
         </Pressable>
 
@@ -115,7 +132,11 @@ export default function AuthScreen() {
         >
           <Text style={[styles.secondaryButtonText, { color: accentColorHex }]}>
             {mode === 'login'
-              ? 'Need an account? Sign up'
+              ? isTraditionalChinese
+                ? '還沒有帳戶？立即註冊'
+                : 'Need an account? Sign up'
+              : isTraditionalChinese
+              ? '已經有帳戶？立即登入'
               : 'Already have an account? Login'}
           </Text>
         </Pressable>

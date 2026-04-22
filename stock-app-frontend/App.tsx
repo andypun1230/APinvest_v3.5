@@ -1,5 +1,5 @@
 import React from 'react';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Ionicons } from '@expo/vector-icons';
 import {
@@ -9,7 +9,7 @@ import {
 } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createStackNavigator } from '@react-navigation/stack';
-import { Pressable, ActivityIndicator, View } from 'react-native';
+import { ActivityIndicator, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import HomeScreen from './src/screens/HomeScreen';
@@ -19,18 +19,20 @@ import ChatScreen from './src/screens/ChatScreen';
 import WatchlistScreen from './src/screens/WatchlistScreen';
 import StockDetailScreen from './src/screens/StockDetailScreen';
 import ThemeDetailScreen from './src/screens/ThemeDetailScreen';
+import SectorDetailScreen from './src/screens/SectorDetailScreen';
 import SettingsScreen from './src/screens/SettingsScreen';
 import AuthScreen from './src/screens/AuthScreen';
 import ProfileScreen from './src/screens/ProfileScreen';
 
 import { SettingsProvider, useAppSettings } from './src/context/SettingsContext';
 import { AuthProvider, useAuth } from './src/context/AuthContext';
+import { ChatProvider } from './src/context/ChatContext';
 
 const Tab = createBottomTabNavigator();
 const HomeStack = createStackNavigator();
 
 function HomeStackScreen() {
-  const { theme, t } = useAppSettings();
+  const { theme, t, isTraditionalChinese } = useAppSettings();
 
   return (
     <HomeStack.Navigator
@@ -49,44 +51,49 @@ function HomeStackScreen() {
       <HomeStack.Screen
         name="HomeMain"
         component={HomeScreen}
-        options={({ navigation }: any) => ({
+        options={{
           title: t ? t('home') : 'Home',
-          headerShown: true,
-          headerRight: () => (
-            <Pressable
-              onPress={() => navigation.navigate('Settings')}
-              style={{ marginRight: 12 }}
-            >
-              <Ionicons name="settings-outline" size={22} color={theme.text} />
-            </Pressable>
-          ),
-        })}
+          headerShown: false,
+        }}
       />
       <HomeStack.Screen
         name="StockDetail"
         component={StockDetailScreen}
         options={({ route }: any) => ({
-          title: route.params?.ticker || 'Stock Detail',
+          title: route.params?.ticker || (isTraditionalChinese ? '股票詳情' : 'Stock Detail'),
         })}
       />
       <HomeStack.Screen
         name="ThemeDetail"
         component={ThemeDetailScreen}
         options={({ route }: any) => ({
-          title: route.params?.theme || 'Theme Detail',
+          title: route.params?.theme || (isTraditionalChinese ? '主題詳情' : 'Theme Detail'),
+        })}
+      />
+      <HomeStack.Screen
+        name="SectorDetail"
+        component={SectorDetailScreen}
+        options={({ route }: any) => ({
+          title: route.params?.sectorName || (isTraditionalChinese ? '板塊詳情' : 'Sector Detail'),
         })}
       />
       <HomeStack.Screen
         name="Settings"
         component={SettingsScreen}
-        options={{ title: 'Settings' }}
+        options={{ title: t('settings') }}
+      />
+      <HomeStack.Screen
+        name="Profile"
+        component={ProfileScreen}
+        options={{ title: t('profile') }}
       />
     </HomeStack.Navigator>
   );
 }
 
 function AppTabs() {
-  const { theme, accentColorHex, settings } = useAppSettings();
+  const { theme, accentColorHex, settings, t } = useAppSettings();
+  const insets = useSafeAreaInsets();
 
   const navTheme = settings.darkMode
     ? {
@@ -119,6 +126,18 @@ function AppTabs() {
       <Tab.Navigator
         screenOptions={({ route }) => ({
           headerShown: false,
+          tabBarLabel:
+            route.name === 'Home'
+              ? t('home')
+              : route.name === 'Search'
+              ? t('search')
+              : route.name === 'Discover'
+              ? t('discover')
+              : route.name === 'Chat'
+              ? t('chat')
+              : route.name === 'Watchlist'
+              ? t('watchlist')
+              : route.name,
           tabBarIcon: ({ color, size }) => {
             let iconName: any = 'ellipse';
 
@@ -127,18 +146,34 @@ function AppTabs() {
             else if (route.name === 'Discover') iconName = 'sparkles';
             else if (route.name === 'Chat') iconName = 'chatbubble';
             else if (route.name === 'Watchlist') iconName = 'bookmark';
-            else if (route.name === 'Profile') iconName = 'person-circle';
 
             return <Ionicons name={iconName} size={size} color={color} />;
           },
           tabBarActiveTintColor: accentColorHex,
           tabBarInactiveTintColor: settings.darkMode ? '#94a3b8' : '#9ca3af',
           tabBarStyle: {
-            height: 65,
-            paddingBottom: 8,
-            borderTopWidth: 0,
+            position: 'absolute',
+            left: 16,
+            right: 16,
+            bottom: Math.max(insets.bottom, 10),
+            height: 64,
+            paddingBottom: 0,
+            paddingTop: 6,
+            borderWidth: 1.5,
+            borderTopWidth: 1.5,
+            borderBottomWidth: 1.5,
+            borderLeftWidth: 1.5,
+            borderRightWidth: 1.5,
+            borderColor: `${accentColorHex}66`,
+            borderTopColor: `${accentColorHex}66`,
+            borderRadius: 24,
             elevation: 0,
             backgroundColor: theme.card,
+            overflow: 'hidden',
+            shadowColor: '#0f172a',
+            shadowOpacity: settings.darkMode ? 0.32 : 0.14,
+            shadowRadius: 18,
+            shadowOffset: { width: 0, height: 10 },
           },
           tabBarLabelStyle: {
             fontSize: 12,
@@ -151,7 +186,6 @@ function AppTabs() {
         <Tab.Screen name="Discover" component={DiscoverScreen} />
         <Tab.Screen name="Chat" component={ChatScreen} />
         <Tab.Screen name="Watchlist" component={WatchlistScreen} />
-        <Tab.Screen name="Profile" component={ProfileScreen} />
       </Tab.Navigator>
     </NavigationContainer>
   );
@@ -218,7 +252,9 @@ export default function App() {
       <SafeAreaProvider>
         <SettingsProvider>
           <AuthProvider>
-            <RootApp />
+            <ChatProvider>
+              <RootApp />
+            </ChatProvider>
           </AuthProvider>
         </SettingsProvider>
       </SafeAreaProvider>

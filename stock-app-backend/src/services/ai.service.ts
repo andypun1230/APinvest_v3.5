@@ -1,11 +1,25 @@
 import openai from '../lib/openai';
+import { AppLanguage, getAiLanguageInstruction, normalizeAppLanguage } from '../lib/i18n/app-language';
 import {
   aiTakeawayPrompt,
   beginnerViewPrompt,
+  explainStockPrompt,
   whyMovedPrompt,
   compareStocksPrompt,
   discoverPrompt,
 } from '../prompts';
+
+function sanitizeAiText(text: string) {
+  return text
+    .replace(/#/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function withLanguageInstruction(prompt: string, language?: string | null) {
+  return `${prompt.trim()}\n\nLanguage:\n- ${getAiLanguageInstruction(language)}`;
+}
 
 /*
  * Functions that wrap calls to the OpenAI Responses API.  Each method
@@ -21,6 +35,7 @@ export async function generateSingleDiscoverExplanation({
   risk,
   theme,
   industryGroups,
+  language = 'English',
 }: {
   ticker: string;
   name: string;
@@ -28,7 +43,9 @@ export async function generateSingleDiscoverExplanation({
   risk: string;
   theme: string;
   industryGroups: string[];
+  language?: AppLanguage | string | null;
 }) {
+  const normalizedLanguage = normalizeAppLanguage(language);
   const response = await openai.chat.completions.create({
     model: 'gpt-4-turbo',
     messages: [
@@ -37,7 +54,7 @@ export async function generateSingleDiscoverExplanation({
         content: `
 You are a beginner-friendly stock educator inside an investing app.
 
-Write a SHORT explanation (2–3 sentences max).
+Write ONE short sentence only.
 
 Rules:
 - Focus only on the given stock
@@ -46,7 +63,8 @@ Rules:
 - Do NOT mention other stocks
 - Do NOT give investment advice
 - Do NOT use jargon
-- Keep it under 40 words if possible
+- Keep it under 24 words if possible
+- ${getAiLanguageInstruction(normalizedLanguage)}
 `,
       },
       {
@@ -57,11 +75,11 @@ Name: ${name}
 Theme: ${theme}
 Industry groups: ${industryGroups.join(', ')}
 
-Explain briefly why this stock is relevant.
+Explain briefly why this stock is relevant in one sentence.
 `,
       },
     ],
-    max_tokens: 80,
+    max_tokens: 50,
   });
 
   return response.choices[0]?.message?.content?.trim() || reason;
@@ -76,9 +94,9 @@ export async function explainStock(name: string, industry: string) {
         content: `Company: ${name}\nIndustry: ${industry}`,
       },
     ],
-    max_tokens: 120,
+    max_tokens: 100,
   });
-  return response.choices[0]?.message?.content?.trim() || '';
+  return sanitizeAiText(response.choices[0]?.message?.content?.trim() || '');
 }
 
 export async function explainWhyMoved(symbol: string, headlines: string[]) {
@@ -93,7 +111,7 @@ export async function explainWhyMoved(symbol: string, headlines: string[]) {
     ],
     max_tokens: 60,
   });
-  return response.choices[0]?.message?.content?.trim() || '';
+  return sanitizeAiText(response.choices[0]?.message?.content?.trim() || '');
 }
 
 export async function compareStocks(a: string, b: string, context: string) {
@@ -105,7 +123,7 @@ export async function compareStocks(a: string, b: string, context: string) {
     ],
     max_tokens: 120,
   });
-  return response.choices[0]?.message?.content?.trim() || '';
+  return sanitizeAiText(response.choices[0]?.message?.content?.trim() || '');
 }
 
 export async function discoverStockExplanations(stocks: string[], profile: string) {
@@ -139,34 +157,44 @@ export async function chatWithAI(question: string, context: string = '') {
   });
   return response.choices[0]?.message?.content?.trim() || '';
 }
-export async function generateAiTakeaway(name: string, industry: string) {
+export async function generateAiTakeaway(
+  name: string,
+  industry: string,
+  language: AppLanguage | string | null = 'English'
+) {
+  const normalizedLanguage = normalizeAppLanguage(language);
   const response = await openai.chat.completions.create({
     model: 'gpt-4-turbo',
     messages: [
-      { role: 'system', content: aiTakeawayPrompt },
+      { role: 'system', content: withLanguageInstruction(aiTakeawayPrompt, normalizedLanguage) },
       {
         role: 'user',
         content: `Company: ${name}\nIndustry: ${industry}`,
       },
     ],
-    max_tokens: 120,
+    max_tokens: 90,
   });
 
-  return response.choices[0]?.message?.content?.trim() || '';
+  return sanitizeAiText(response.choices[0]?.message?.content?.trim() || '');
 }
 
-export async function generateBeginnerView(name: string, industry: string) {
+export async function generateBeginnerView(
+  name: string,
+  industry: string,
+  language: AppLanguage | string | null = 'English'
+) {
+  const normalizedLanguage = normalizeAppLanguage(language);
   const response = await openai.chat.completions.create({
     model: 'gpt-4-turbo',
     messages: [
-      { role: 'system', content: beginnerViewPrompt },
+      { role: 'system', content: withLanguageInstruction(beginnerViewPrompt, normalizedLanguage) },
       {
         role: 'user',
         content: `Company: ${name}\nIndustry: ${industry}`,
       },
     ],
-    max_tokens: 120,
+    max_tokens: 90,
   });
 
-  return response.choices[0]?.message?.content?.trim() || '';
+  return sanitizeAiText(response.choices[0]?.message?.content?.trim() || '');
 }

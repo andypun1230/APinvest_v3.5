@@ -1,5 +1,5 @@
 import { API_BASE_URL } from '../config';
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useAppSettings } from '../context/SettingsContext';
 import {
   View,
@@ -8,9 +8,13 @@ import {
   ScrollView,
   ActivityIndicator,
   Pressable,
+  Linking,
 } from 'react-native';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useFocusEffect } from '@react-navigation/native';
+import { useChatContext } from '../context/ChatContext';
 
 type SimilarStock = {
   ticker: string;
@@ -20,7 +24,8 @@ type SimilarStock = {
 type NewsItem = {
   headline: string;
   source: string;
-  datetime: string;
+  datetime: number | string | null;
+  url: string;
 };
 
 type StockSummary = {
@@ -28,6 +33,9 @@ type StockSummary = {
   name: string;
   price: number;
   changePercent: number;
+  dailyChangePercent: number;
+  monthlyChangePercent: number | null;
+  yearlyChangePercent: number | null;
   sector: string;
   industry: string;
   story: string;
@@ -54,7 +62,9 @@ export default function StockDetailScreen({ route, navigation }: any) {
   const { user, session } = useAuth();
 const USER_ID = user?.id;
   const { ticker } = route.params;
-  const { theme, accentColorHex } = useAppSettings();
+  const { theme, accentColorHex, settings, language, t, isTraditionalChinese } = useAppSettings();
+  const insets = useSafeAreaInsets();
+  const { setChatContext } = useChatContext();
 
   const [stock, setStock] = useState<StockSummary | null>(null);
   const [loading, setLoading] = useState(true);
@@ -65,6 +75,7 @@ const USER_ID = user?.id;
   const [aiError, setAiError] = useState<string | null>(null);
 
   const [similarLoading, setSimilarLoading] = useState(false);
+  const [isSummaryExpanded, setIsSummaryExpanded] = useState(true);
 
   const [bookmarkColor, setBookmarkColor] = useState('blue');
   const [saveLoading, setSaveLoading] = useState(false);
@@ -105,18 +116,86 @@ const USER_ID = user?.id;
     return value.charAt(0).toUpperCase() + value.slice(1);
   }
 
-  async function fetchStock() {
+  function formatPublishedAt(value: number | string | null) {
+    if (!value) {
+      return 'Publish time unavailable';
+    }
+
+    const date =
+      typeof value === 'number'
+        ? new Date(value * 1000)
+        : new Date(/^\d+$/.test(value) ? Number(value) * 1000 : value);
+
+    if (Number.isNaN(date.getTime())) {
+      return 'Publish time unavailable';
+    }
+
+    return date.toLocaleString([], {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  }
+
+  function formatPerformancePercent(value: number | null | undefined) {
+    if (typeof value !== 'number' || Number.isNaN(value)) {
+      return 'N/A';
+    }
+
+    return `${value >= 0 ? '+' : ''}${value.toFixed(2)}%`;
+  }
+
+  function getPerformanceColor(value: number | null | undefined) {
+    if (typeof value !== 'number' || Number.isNaN(value)) {
+      return '#94a3b8';
+    }
+
+    if (value > 0) return '#16a34a';
+    if (value < 0) return '#ef4444';
+    return '#eab308';
+  }
+
+  async function handleOpenHeadline(url: string) {
+    if (!url) {
+      return;
+    }
+
+    try {
+      await Linking.openURL(url);
+    } catch (err) {
+      console.warn('Unable to open news link', err);
+    }
+  }
+
+  function openChatForStock(prefill: string = 'Explain this stock simply') {
+    navigation.getParent()?.navigate('Chat', {
+      stockTicker: stock?.ticker || ticker,
+      sourceScreen: 'Stock Detail',
+      prefill,
+    });
+  }
+
+  async function fetchStock(signal?: AbortSignal) {
     try {
       setLoading(true);
       setError(null);
 
-      const res = await axios.get<StockSummary>(`${API_BASE_URL}/api/stocks/${ticker}`);
+      const res = await axios.get<StockSummary>(`${API_BASE_URL}/api/stocks/${ticker}`, {
+        params: { language },
+        signal,
+      });
       setStock(res.data);
     } catch (err) {
+      if (signal?.aborted) {
+        return;
+      }
       console.warn(err);
       setError('Unable to load stock details right now.');
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+      }
     }
   }
 
@@ -131,6 +210,7 @@ const USER_ID = user?.id;
         name: stock.name,
         industry: stock.industry,
         mode,
+        language,
       });
 
       setAiExplanation(res.data?.text || 'No AI explanation available.');
@@ -209,57 +289,199 @@ const USER_ID = user?.id;
   }
 
   useEffect(() => {
-    fetchStock();
+    setIsSummaryExpanded(true);
+    const controller = new AbortController();
+    fetchStock(controller.signal);
+    return () => controller.abort();
   }, [ticker]);
+
+  useFocusEffect(
+    useCallback(() => {
+      setChatContext({
+        activeStock: String(ticker || '').toUpperCase(),
+        activeTheme: null,
+        activeSector: null,
+        sourceScreen: 'Stock Detail',
+      });
+    }, [setChatContext, ticker])
+  );
 
   if (loading) {
     return (
-      <View style={styles.centerState}>
+      <View
+        style={[
+          styles.centerState,
+          {
+            backgroundColor: theme.background,
+            paddingTop: Math.max(insets.top, 20),
+            paddingBottom: Math.max(insets.bottom, 24),
+          },
+        ]}
+      >
         <ActivityIndicator size="large" />
-        <Text style={styles.stateTitle}>Loading {ticker}...</Text>
+        <Text style={[styles.stateTitle, { color: theme.text }]}>
+          {isTraditionalChinese ? `正在載入 ${ticker}...` : `Loading ${ticker}...`}
+        </Text>
       </View>
     );
   }
 
   if (error || !stock) {
     return (
-      <View style={styles.centerState}>
-        <Text style={styles.stateTitle}>Stock details unavailable</Text>
-        <Text style={styles.stateText}>{error || 'No stock data found.'}</Text>
-        <Pressable style={[styles.saveButton, { backgroundColor: accentColorHex }]} onPress={fetchStock}>
-          <Text style={styles.retryButtonText}>Try again</Text>
+      <View
+        style={[
+          styles.centerState,
+          {
+            backgroundColor: theme.background,
+            paddingTop: Math.max(insets.top, 20),
+            paddingBottom: Math.max(insets.bottom, 24),
+          },
+        ]}
+      >
+        <Text style={[styles.stateTitle, { color: theme.text }]}>{t('stockDetailsUnavailable')}</Text>
+        <Text style={[styles.stateText, { color: theme.subtext }]}>
+          {error || (isTraditionalChinese ? '找不到股票資料。' : 'No stock data found.')}
+        </Text>
+        <Pressable
+          style={[styles.saveButton, { backgroundColor: accentColorHex }]}
+          onPress={() => fetchStock()}
+        >
+          <Text style={styles.retryButtonText}>{t('tryAgain')}</Text>
         </Pressable>
       </View>
     );
   }
 
+  const accentSoft = `${accentColorHex}18`;
+  const accentBorder = `${accentColorHex}35`;
+  const surfaceCardColor = theme.card;
+  const insetCardColor = settings.darkMode ? theme.background : '#f9fafb';
   const priceColor = stock.changePercent >= 0 ? '#047857' : '#b91c1c';
 
   return (
     <ScrollView
       style={[styles.container, { backgroundColor: theme.background }]}
-      contentContainerStyle={styles.contentContainer}
+      contentContainerStyle={[
+        styles.contentContainer,
+        {
+          paddingTop: Math.max(insets.top, 16),
+          paddingBottom: Math.max(insets.bottom, 20) + 28,
+        },
+      ]}
       showsVerticalScrollIndicator={false}
     >
-      <View style={styles.heroCard}>
-        <Text style={styles.ticker}>{stock.ticker}</Text>
-        <Text style={styles.companyName}>{stock.name}</Text>
-        <Text style={styles.price}>${stock.price?.toFixed?.(2) ?? stock.price}</Text>
+      <View
+        style={[
+          styles.heroCard,
+          { backgroundColor: surfaceCardColor, borderColor: theme.border },
+        ]}
+      >
+        <Text style={[styles.ticker, { color: theme.text }]}>{stock.ticker}</Text>
+        <Text style={[styles.companyName, { color: theme.subtext }]}>{stock.name}</Text>
+        <Text style={[styles.price, { color: theme.text }]}>
+          ${stock.price?.toFixed?.(2) ?? stock.price}
+        </Text>
         <Text style={[styles.change, { color: priceColor }]}>
           {stock.changePercent >= 0 ? '+' : ''}
           {stock.changePercent?.toFixed?.(2) ?? stock.changePercent}%
         </Text>
+        <View style={styles.performanceRow}>
+          <View
+            style={[
+              styles.performanceCard,
+              { backgroundColor: insetCardColor, borderColor: theme.border },
+            ]}
+          >
+            <Text style={[styles.performanceLabel, { color: theme.subtext }]}>
+              {isTraditionalChinese ? '日' : 'Daily'}
+            </Text>
+            <Text
+              style={[
+                styles.performanceValue,
+                { color: getPerformanceColor(stock.dailyChangePercent) },
+              ]}
+            >
+              {formatPerformancePercent(stock.dailyChangePercent)}
+            </Text>
+          </View>
+          <View
+            style={[
+              styles.performanceCard,
+              { backgroundColor: insetCardColor, borderColor: theme.border },
+            ]}
+          >
+            <Text style={[styles.performanceLabel, { color: theme.subtext }]}>
+              {isTraditionalChinese ? '月' : 'Monthly'}
+            </Text>
+            <Text
+              style={[
+                styles.performanceValue,
+                { color: getPerformanceColor(stock.monthlyChangePercent) },
+              ]}
+            >
+              {formatPerformancePercent(stock.monthlyChangePercent)}
+            </Text>
+          </View>
+          <View
+            style={[
+              styles.performanceCard,
+              { backgroundColor: insetCardColor, borderColor: theme.border },
+            ]}
+          >
+            <Text style={[styles.performanceLabel, { color: theme.subtext }]}>
+              {isTraditionalChinese ? '年' : 'Yearly'}
+            </Text>
+            <Text
+              style={[
+                styles.performanceValue,
+                { color: getPerformanceColor(stock.yearlyChangePercent) },
+              ]}
+            >
+              {formatPerformancePercent(stock.yearlyChangePercent)}
+            </Text>
+          </View>
+        </View>
+        <Pressable
+          style={[
+            styles.askApinvestButton,
+            { backgroundColor: accentSoft, borderColor: accentBorder },
+          ]}
+          onPress={() => openChatForStock()}
+        >
+          <Text style={[styles.askApinvestButtonText, { color: accentColorHex }]}>
+            {isTraditionalChinese ? '向 APinvest 詢問這隻股票' : 'Ask APinvest about this stock'}
+          </Text>
+        </Pressable>
+        <View style={styles.askPromptRow}>
+          {[
+            'What are the risks of this stock?',
+            'Why is this stock moving?',
+          ].map((question) => (
+            <Pressable
+              key={question}
+              style={[
+                styles.askPromptChip,
+                { backgroundColor: insetCardColor, borderColor: theme.border },
+              ]}
+              onPress={() => openChatForStock(question)}
+            >
+              <Text style={[styles.askPromptChipText, { color: theme.text }]}>
+                {question}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
       </View>
 
       <View style={[
     styles.sectionCard,
     {
-      backgroundColor: theme.card,
+      backgroundColor: surfaceCardColor,
       borderColor: theme.border,
     },
   ]}>
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>Save to watchlist</Text>
-        <Text style={[styles.helperText, { color: theme.subtext }]}>Choose a bookmark color before saving.</Text>
+        <Text style={[styles.sectionTitle, { color: theme.text }]}>{t('saveToWatchlist')}</Text>
+        <Text style={[styles.helperText, { color: theme.subtext }]}>{t('chooseBookmarkColor')}</Text>
 
         <View style={styles.colorRow}>
           {bookmarkColors.map((item) => (
@@ -276,12 +498,16 @@ const USER_ID = user?.id;
         </View>
 
         <Pressable
-          style={[styles.saveButton, saveLoading && styles.explainButtonDisabled]}
+          style={[
+            styles.saveButton,
+            { backgroundColor: accentColorHex },
+            saveLoading && styles.explainButtonDisabled,
+          ]}
           onPress={saveToWatchlist}
           disabled={saveLoading}
         >
           <Text style={styles.saveButtonText}>
-            {saveLoading ? 'Saving...' : 'Add to watchlist'}
+            {saveLoading ? t('saving') : t('addToWatchlist')}
           </Text>
         </Pressable>
 
@@ -291,60 +517,95 @@ const USER_ID = user?.id;
       <View style={[
     styles.sectionCard,
     {
-      backgroundColor: theme.card,
+      backgroundColor: surfaceCardColor,
       borderColor: theme.border,
     },
   ]}>
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>Simple summary</Text>
-        <Text style={styles.storyText}>{stock.story || 'No summary available yet.'}</Text>
+        <View style={styles.sectionHeaderRow}>
+          <Text style={[styles.sectionTitle, { color: theme.text }]}>{t('simpleSummary')}</Text>
+          <Pressable
+            style={[
+              styles.smallRefreshButton,
+              { backgroundColor: accentSoft, borderColor: accentBorder },
+            ]}
+            onPress={() => setIsSummaryExpanded((current) => !current)}
+          >
+            <Text style={[styles.smallRefreshButtonText, { color: accentColorHex }]}>
+              {isSummaryExpanded
+                ? isTraditionalChinese
+                  ? '收起'
+                  : 'Collapse'
+                : isTraditionalChinese
+                ? '展開'
+                : 'Expand'}
+            </Text>
+          </Pressable>
+        </View>
+        <Text
+          style={[styles.storyText, { color: theme.text }]}
+          numberOfLines={isSummaryExpanded ? undefined : 4}
+        >
+          {stock.story || (isTraditionalChinese ? '暫時未有摘要。' : 'No summary available yet.')}
+        </Text>
       </View>
 
       <View style={[
     styles.sectionCard,
     {
-      backgroundColor: theme.card,
+      backgroundColor: surfaceCardColor,
       borderColor: theme.border,
     },
   ]}>
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>AI insights</Text>
+        <Text style={[styles.sectionTitle, { color: theme.text }]}>{t('aiInsights')}</Text>
         <Text style={[styles.helperText, { color: theme.subtext }]}>
-          Educational only. This does not provide investment advice.
+          {t('educationalOnly')}
         </Text>
 
         <View style={styles.aiButtonRow}>
           <Pressable
-            style={[[styles.saveButton, { backgroundColor: accentColorHex }], aiLoading && styles.explainButtonDisabled]}
+            style={[
+              styles.aiPrimaryButton,
+              { backgroundColor: accentColorHex },
+              aiLoading && styles.explainButtonDisabled,
+            ]}
             onPress={() => handleAiMode('takeaway')}
             disabled={aiLoading}
           >
-            <Text style={styles.explainButtonText}>✨ AI takeaway</Text>
+            <Text style={styles.explainButtonText}>✨ {t('aiTakeaway')}</Text>
           </Pressable>
 
           <Pressable
-            style={[styles.secondaryAiButton, aiLoading && styles.explainButtonDisabled]}
+            style={[
+              styles.secondaryAiButton,
+              {
+                backgroundColor: accentSoft,
+                borderColor: accentBorder,
+              },
+              aiLoading && styles.explainButtonDisabled,
+            ]}
             onPress={() => handleAiMode('beginner')}
             disabled={aiLoading}
           >
-            <Text style={styles.secondaryAiButtonText}>👶 Beginner view</Text>
+            <Text style={[styles.secondaryAiButtonText, { color: accentColorHex }]}>
+              👶 {t('beginnerView')}
+            </Text>
           </Pressable>
         </View>
 
         {aiError ? <Text style={styles.errorText}>{aiError}</Text> : null}
 
         {aiExplanation ? (
-          <View style={styles.aiCard}>
-            <Text style={styles.aiText}>
-              {aiExplanation.split('\n').map((line, index) => (
-                <Text key={index}>
-                  {line}
-                  {'\n'}
-                </Text>
-              ))}
-            </Text>
+          <View
+            style={[
+              styles.aiCard,
+              { backgroundColor: insetCardColor, borderColor: theme.border },
+            ]}
+          >
+            <Text style={[styles.aiText, { color: theme.text }]}>{aiExplanation}</Text>
           </View>
         ) : (
           <Text style={[styles.helperText, { color: theme.subtext }]}>
-            Choose one option to get a simple, non-advisory AI explanation.
+            {t('chooseAiOption')}
           </Text>
         )}
       </View>
@@ -352,15 +613,20 @@ const USER_ID = user?.id;
       <View style={[
     styles.sectionCard,
     {
-      backgroundColor: theme.card,
+      backgroundColor: surfaceCardColor,
       borderColor: theme.border,
     },
   ]}>
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>Quick signals</Text>
+        <Text style={[styles.sectionTitle, { color: theme.text }]}>{t('quickSignals')}</Text>
 
         <View style={styles.signalRow}>
-          <View style={styles.signalBox}>
-            <Text style={styles.signalLabel}>Trend</Text>
+          <View
+            style={[
+              styles.signalBox,
+              { backgroundColor: insetCardColor, borderColor: theme.border },
+            ]}
+          >
+            <Text style={[styles.signalLabel, { color: theme.subtext }]}>{t('trend')}</Text>
             <Text
               style={[
                 styles.signalValue,
@@ -378,8 +644,13 @@ const USER_ID = user?.id;
             </Text>
           </View>
 
-          <View style={styles.signalBox}>
-            <Text style={styles.signalLabel}>Strength</Text>
+          <View
+            style={[
+              styles.signalBox,
+              { backgroundColor: insetCardColor, borderColor: theme.border },
+            ]}
+          >
+            <Text style={[styles.signalLabel, { color: theme.subtext }]}>{t('strength')}</Text>
             <Text
               style={[
                 styles.signalValue,
@@ -392,8 +663,13 @@ const USER_ID = user?.id;
         </View>
 
         <View style={styles.signalRow}>
-          <View style={styles.signalBox}>
-            <Text style={styles.signalLabel}>Risk</Text>
+          <View
+            style={[
+              styles.signalBox,
+              { backgroundColor: insetCardColor, borderColor: theme.border },
+            ]}
+          >
+            <Text style={[styles.signalLabel, { color: theme.subtext }]}>{t('risk')}</Text>
             <Text
               style={[
                 styles.signalValue,
@@ -404,8 +680,13 @@ const USER_ID = user?.id;
             </Text>
           </View>
 
-          <View style={styles.signalBox}>
-            <Text style={styles.signalLabel}>Momentum</Text>
+          <View
+            style={[
+              styles.signalBox,
+              { backgroundColor: insetCardColor, borderColor: theme.border },
+            ]}
+          >
+            <Text style={[styles.signalLabel, { color: theme.subtext }]}>{t('momentum')}</Text>
             <Text
               style={[
                 styles.signalValue,
@@ -421,44 +702,50 @@ const USER_ID = user?.id;
       <View style={[
     styles.sectionCard,
     {
-      backgroundColor: theme.card,
+      backgroundColor: surfaceCardColor,
       borderColor: theme.border,
     },
   ]}>
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>Why it moved</Text>
-        <Text style={styles.storyText}>
-          {stock.whyMoved || 'No movement summary available yet.'}
+        <Text style={[styles.sectionTitle, { color: theme.text }]}>{t('whyItMoved')}</Text>
+        <Text style={[styles.storyText, { color: theme.text }]}>
+          {stock.whyMoved ||
+            (isTraditionalChinese
+              ? '暫時未有股價變動摘要。'
+              : 'No movement summary available yet.')}
         </Text>
       </View>
 
       <View style={[
     styles.sectionCard,
     {
-      backgroundColor: theme.card,
+      backgroundColor: surfaceCardColor,
       borderColor: theme.border,
     },
   ]}>
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>Industry context</Text>
-        <Text style={styles.metaText}>Sector: {stock.sector}</Text>
-        <Text style={styles.metaText}>Industry: {stock.industry}</Text>
+        <Text style={[styles.sectionTitle, { color: theme.text }]}>{t('industryContext')}</Text>
+        <Text style={[styles.metaText, { color: theme.text }]}>{t('sector')}: {stock.sector}</Text>
+        <Text style={[styles.metaText, { color: theme.text }]}>{t('industry')}: {stock.industry}</Text>
       </View>
 
       <View style={[
     styles.sectionCard,
     {
-      backgroundColor: theme.card,
+      backgroundColor: surfaceCardColor,
       borderColor: theme.border,
     },
   ]}>
         <View style={styles.sectionHeaderRow}>
-          <Text style={[styles.sectionTitle, { color: theme.text }]}>Similar stocks</Text>
+          <Text style={[styles.sectionTitle, { color: theme.text }]}>{t('similarStocks')}</Text>
           <Pressable
-            style={styles.smallRefreshButton}
+            style={[
+              styles.smallRefreshButton,
+              { backgroundColor: accentSoft, borderColor: accentBorder },
+            ]}
             onPress={refreshSimilarStocks}
             disabled={similarLoading}
           >
-            <Text style={styles.smallRefreshButtonText}>
-              {similarLoading ? 'Loading...' : 'Refresh'}
+            <Text style={[styles.smallRefreshButtonText, { color: accentColorHex }]}>
+              {similarLoading ? t('loading') : t('refresh')}
             </Text>
           </Pressable>
         </View>
@@ -467,38 +754,54 @@ const USER_ID = user?.id;
           stock.similarStocks.map((item, index) => (
             <Pressable
               key={`${item.ticker}-${index}`}
-              style={styles.listCard}
+              style={[
+                styles.listCard,
+                { backgroundColor: insetCardColor, borderColor: theme.border },
+              ]}
               onPress={() =>
                 navigation.push('StockDetail', { ticker: item.ticker })
               }
             >
-              <Text style={styles.listTicker}>{item.ticker}</Text>
-              <Text style={styles.listReason}>{item.reason}</Text>
-              <Text style={styles.tapHint}>Tap to open</Text>
+              <Text style={[styles.listTicker, { color: theme.text }]}>{item.ticker}</Text>
+              <Text style={[styles.listReason, { color: theme.subtext }]}>{item.reason}</Text>
+              <Text style={[styles.tapHint, { color: accentColorHex }]}>{t('tapToOpen')}</Text>
             </Pressable>
           ))
         ) : (
-          <Text style={styles.emptyText}>No similar stocks available yet.</Text>
+          <Text style={[styles.emptyText, { color: theme.subtext }]}>
+            {t('noSimilarStocksYet')}
+          </Text>
         )}
       </View>
 
       <View style={[
     styles.sectionCard,
     {
-      backgroundColor: theme.card,
+      backgroundColor: surfaceCardColor,
       borderColor: theme.border,
     },
   ]}>
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>Latest news</Text>
+        <Text style={[styles.sectionTitle, { color: theme.text }]}>{t('latestNews')}</Text>
         {stock.news?.length ? (
           stock.news.map((item, index) => (
-            <View key={`${item.headline}-${index}`} style={styles.newsCard}>
-              <Text style={styles.newsHeadline}>{item.headline}</Text>
-              <Text style={styles.newsMeta}>{item.source}</Text>
-            </View>
+            <Pressable
+              key={`${item.headline}-${index}`}
+              style={({ pressed }) => [
+                styles.newsCard,
+                { backgroundColor: insetCardColor, borderColor: theme.border },
+                pressed && styles.newsCardPressed,
+              ]}
+              onPress={() => handleOpenHeadline(item.url)}
+            >
+              <Text style={[styles.newsHeadline, { color: theme.text }]}>{item.headline}</Text>
+              <Text style={[styles.newsSource, { color: accentColorHex }]}>{item.source}</Text>
+              <Text style={[styles.newsPublished, { color: theme.subtext }]}>
+                {formatPublishedAt(item.datetime)}
+              </Text>
+            </Pressable>
           ))
         ) : (
-          <Text style={styles.emptyText}>No recent news available.</Text>
+          <Text style={[styles.emptyText, { color: theme.subtext }]}>{t('noRecentNews')}</Text>
         )}
       </View>
     </ScrollView>
@@ -512,7 +815,6 @@ const styles = StyleSheet.create({
   },
   contentContainer: {
     padding: 18,
-    paddingBottom: 28,
   },
   centerState: {
     flex: 1,
@@ -549,6 +851,8 @@ const styles = StyleSheet.create({
     borderRadius: 22,
     padding: 20,
     marginBottom: 16,
+    borderWidth: 1,
+    borderColor: '#1f2937',
   },
   ticker: {
     fontSize: 28,
@@ -570,6 +874,58 @@ const styles = StyleSheet.create({
     marginTop: 8,
     fontSize: 16,
     fontWeight: '700',
+  },
+  performanceRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 18,
+  },
+  askApinvestButton: {
+    marginTop: 14,
+    alignSelf: 'flex-start',
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  askApinvestButtonText: {
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  askPromptRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 10,
+  },
+  askPromptChip: {
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  askPromptChipText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  performanceCard: {
+    flex: 1,
+    borderRadius: 14,
+    paddingVertical: 12,
+    paddingHorizontal: 10,
+    borderWidth: 1,
+  },
+  performanceLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#9ca3af',
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+  },
+  performanceValue: {
+    marginTop: 8,
+    fontSize: 16,
+    fontWeight: '800',
   },
   sectionCard: {
     backgroundColor: '#fff',
@@ -622,6 +978,13 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     alignItems: 'center',
   },
+  aiPrimaryButton: {
+    flex: 1,
+    paddingVertical: 14,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   saveButtonText: {
     color: '#ffffff',
     fontSize: 15,
@@ -643,11 +1006,9 @@ const styles = StyleSheet.create({
     borderColor: '#111827',
   },
   aiCard: {
-    backgroundColor: '#f9fafb',
     borderRadius: 16,
     padding: 16,
     borderWidth: 1,
-    borderColor: '#edf1f5',
     width: '100%',
   },
   aiText: {
@@ -676,11 +1037,9 @@ const styles = StyleSheet.create({
   },
   signalBox: {
     flex: 1,
-    backgroundColor: '#f9fafb',
     borderRadius: 16,
     padding: 14,
     borderWidth: 1,
-    borderColor: '#edf1f5',
   },
   signalLabel: {
     fontSize: 12,
@@ -700,12 +1059,10 @@ const styles = StyleSheet.create({
     marginTop: 12,
   },
   listCard: {
-    backgroundColor: '#f9fafb',
     borderRadius: 16,
     padding: 14,
     marginBottom: 10,
     borderWidth: 1,
-    borderColor: '#edf1f5',
   },
   listTicker: {
     fontSize: 17,
@@ -724,12 +1081,14 @@ const styles = StyleSheet.create({
     color: '#3730a3',
   },
   newsCard: {
-    backgroundColor: '#f9fafb',
     borderRadius: 16,
     padding: 14,
     marginTop: 12,
     borderWidth: 1,
-    borderColor: '#edf1f5',
+  },
+  newsCardPressed: {
+    opacity: 0.88,
+    transform: [{ scale: 0.99 }],
   },
   newsHeadline: {
     fontSize: 15,
@@ -737,9 +1096,15 @@ const styles = StyleSheet.create({
     color: '#111827',
     lineHeight: 21,
   },
-  newsMeta: {
+  newsSource: {
     marginTop: 8,
     fontSize: 13,
+    fontWeight: '700',
+    color: '#2563eb',
+  },
+  newsPublished: {
+    marginTop: 6,
+    fontSize: 12,
     color: '#6b7280',
   },
   emptyText: {
@@ -752,13 +1117,15 @@ const styles = StyleSheet.create({
     gap: 10,
     marginTop: 10,
     marginBottom: 12,
+    alignItems: 'stretch',
   },
   secondaryAiButton: {
     flex: 1,
-    backgroundColor: '#eef2ff',
     paddingVertical: 14,
     borderRadius: 16,
     alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
   },
   secondaryAiButtonText: {
     color: '#3730a3',
@@ -766,10 +1133,10 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   smallRefreshButton: {
-    backgroundColor: '#eef2ff',
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 12,
+    borderWidth: 1,
   },
   smallRefreshButtonText: {
     color: '#3730a3',

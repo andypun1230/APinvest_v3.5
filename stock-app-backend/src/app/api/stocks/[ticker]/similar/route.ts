@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { finnhubRequest } from '../../../../../lib/finnhub';
+import { getSimilarStocksForSymbol } from '../../../../../services/stocks.service';
 
 export async function GET(
   request: Request,
@@ -15,21 +15,12 @@ export async function GET(
       .map((s) => s.trim().toUpperCase())
       .filter(Boolean);
 
-    const peers = await finnhubRequest('stock/peers', { symbol: ticker.toUpperCase() });
-
-    const uniquePeers = Array.from(
-      new Set((peers || []).filter((peer: string) => peer && peer !== ticker.toUpperCase()))
-    );
-
-    const filtered = uniquePeers.filter((peer: string) => !exclude.includes(peer));
-
-    const similar = filtered.slice(0, 3).map((peer: string) => ({
-      ticker: peer,
-      reason: 'Peer company',
-    }));
+    const similar = getSimilarStocksForSymbol(ticker)
+      .filter((item) => !exclude.includes(item.ticker))
+      .slice(0, 3);
 
     return NextResponse.json(similar);
   } catch (e: any) {
-    return NextResponse.json({ error: e.message }, { status: 500 });
+    return NextResponse.json([], { status: 200 });
   }
 }
