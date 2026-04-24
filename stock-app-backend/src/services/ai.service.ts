@@ -1,4 +1,5 @@
 import openai from '../lib/openai';
+import { sanitizeAiText } from '../lib/ai/sanitize-ai-text';
 import { AppLanguage, getAiLanguageInstruction, normalizeAppLanguage } from '../lib/i18n/app-language';
 import {
   aiTakeawayPrompt,
@@ -8,14 +9,6 @@ import {
   compareStocksPrompt,
   discoverPrompt,
 } from '../prompts';
-
-function sanitizeAiText(text: string) {
-  return text
-    .replace(/#/g, '')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
 
 function withLanguageInstruction(prompt: string, language?: string | null) {
   return `${prompt.trim()}\n\nLanguage:\n- ${getAiLanguageInstruction(language)}`;
@@ -82,7 +75,7 @@ Explain briefly why this stock is relevant in one sentence.
     max_tokens: 50,
   });
 
-  return response.choices[0]?.message?.content?.trim() || reason;
+  return sanitizeAiText(response.choices[0]?.message?.content?.trim() || '', reason);
 }
 export async function explainStock(name: string, industry: string) {
   const response = await openai.chat.completions.create({
@@ -138,7 +131,7 @@ export async function discoverStockExplanations(stocks: string[], profile: strin
     ],
     max_tokens: 150,
   });
-  return response.choices[0]?.message?.content?.trim() || '';
+  return sanitizeAiText(response.choices[0]?.message?.content?.trim() || '');
 }
 
 // General chat interface.  The context and previous conversation can be
@@ -155,7 +148,7 @@ export async function chatWithAI(question: string, context: string = '') {
     ],
     max_tokens: 150,
   });
-  return response.choices[0]?.message?.content?.trim() || '';
+  return sanitizeAiText(response.choices[0]?.message?.content?.trim() || '');
 }
 export async function generateAiTakeaway(
   name: string,

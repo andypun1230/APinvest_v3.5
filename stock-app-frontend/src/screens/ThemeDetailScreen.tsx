@@ -10,15 +10,19 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import axios from 'axios';
+import HelpModal from '../components/HelpModal';
+import WhyItMattersCard, { WhyItMattersBlock } from '../components/WhyItMattersCard';
 import { useAppSettings } from '../context/SettingsContext';
 import { useFocusEffect } from '@react-navigation/native';
 import { useChatContext } from '../context/ChatContext';
+import { getHelpContent, HelpContentKey } from '../lib/helpContent';
 
 type ThemeDetailResponse = {
   theme: string;
   stocks: string[];
   industryGroups: string[];
   explanation?: string;
+  whyItMattersBlock?: WhyItMattersBlock;
 };
 
 export default function ThemeDetailScreen({ route, navigation }: any) {
@@ -28,6 +32,8 @@ export default function ThemeDetailScreen({ route, navigation }: any) {
   const { setChatContext } = useChatContext();
   const [data, setData] = useState<ThemeDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [helpKey, setHelpKey] = useState<HelpContentKey | null>(null);
+  const selectedHelpContent = getHelpContent(helpKey, language);
 
   async function fetchThemeData() {
     try {
@@ -49,7 +55,7 @@ export default function ThemeDetailScreen({ route, navigation }: any) {
 
   useEffect(() => {
     fetchThemeData();
-  }, [theme]);
+  }, [theme, language]);
 
   useFocusEffect(
     useCallback(() => {
@@ -137,9 +143,9 @@ export default function ThemeDetailScreen({ route, navigation }: any) {
             isTraditionalChinese ? '請簡單解釋這個主題' : 'Explain this theme simply',
             isTraditionalChinese ? '這裡有什麼風險？' : 'What are the risks here?',
             isTraditionalChinese ? '哪些股票屬於這個主題？' : 'Which stocks fit this theme?',
-          ].map((question) => (
+          ].map((question, index) => (
             <Pressable
-              key={question}
+              key={`${index}-${question}`}
               style={[
                 styles.askPromptChip,
                 { backgroundColor: insetCardColor, borderColor: appTheme.border },
@@ -153,7 +159,14 @@ export default function ThemeDetailScreen({ route, navigation }: any) {
           ))}
         </View>
       </View>
-      
+
+      <WhyItMattersCard
+        block={data?.whyItMattersBlock}
+        theme={appTheme}
+        accentColorHex={accentColorHex}
+        isTraditionalChinese={isTraditionalChinese}
+        onPressHelp={() => setHelpKey('whyItMatters')}
+      />
 
       <View
         style={[
@@ -198,9 +211,9 @@ export default function ThemeDetailScreen({ route, navigation }: any) {
         </Text>
         <View style={styles.chipWrap}>
           {data?.industryGroups?.length ? (
-            data.industryGroups.map((group) => (
+            data.industryGroups.map((group, index) => (
               <View
-                key={group}
+                key={`${group}-${index}`}
                 style={[
                   styles.groupChip,
                   { backgroundColor: accentSoft, borderColor: accentBorder },
@@ -216,6 +229,13 @@ export default function ThemeDetailScreen({ route, navigation }: any) {
           )}
         </View>
       </View>
+
+      <HelpModal
+        visible={!!helpKey}
+        title={selectedHelpContent.title}
+        description={selectedHelpContent.lines}
+        onClose={() => setHelpKey(null)}
+      />
     </ScrollView>
   );
 }

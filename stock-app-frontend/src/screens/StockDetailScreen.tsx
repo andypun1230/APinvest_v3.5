@@ -1,6 +1,9 @@
 import { API_BASE_URL } from '../config';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import HelpIconButton from '../components/HelpIconButton';
+import HelpModal from '../components/HelpModal';
 import { useAppSettings } from '../context/SettingsContext';
+import { getHelpContent, HelpContentKey } from '../lib/helpContent';
 import {
   View,
   Text,
@@ -9,12 +12,17 @@ import {
   ActivityIndicator,
   Pressable,
   Linking,
+  Image,
+  InteractionManager,
 } from 'react-native';
 import axios from 'axios';
+import MiniStockChart, { ChartPoint, StockChartRange } from '../components/MiniStockChart';
+import WhyItMattersCard, { WhyItMattersBlock } from '../components/WhyItMattersCard';
 import { useAuth } from '../context/AuthContext';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import { useChatContext } from '../context/ChatContext';
+import { UI } from '../styles/uiTokens';
 
 type SimilarStock = {
   ticker: string;
@@ -23,14 +31,24 @@ type SimilarStock = {
 
 type NewsItem = {
   headline: string;
+  originalHeadline?: string;
+  translated?: boolean;
   source: string;
   datetime: number | string | null;
   url: string;
 };
 
+type StockChartResponse = {
+  ticker: string;
+  range: StockChartRange;
+  points: ChartPoint[];
+  partial?: boolean;
+};
+
 type StockSummary = {
   ticker: string;
   name: string;
+  logoUrl?: string;
   price: number;
   changePercent: number;
   dailyChangePercent: number;
@@ -38,14 +56,16 @@ type StockSummary = {
   yearlyChangePercent: number | null;
   sector: string;
   industry: string;
-  story: string;
+  companyDescription?: string;
+  quickTakeaway?: string;
   trend: string;
   strength: number;
   risk: number;
   momentum: string;
-  whyMoved: string;
-  similarStocks: SimilarStock[];
-  news: NewsItem[];
+  whyItMattersBlock?: WhyItMattersBlock;
+  isCurated?: boolean;
+  limitedData?: boolean;
+  partial?: boolean;
 };
 
 
@@ -62,6 +82,7 @@ export default function StockDetailScreen({ route, navigation }: any) {
   const { user, session } = useAuth();
 const USER_ID = user?.id;
   const { ticker } = route.params;
+  const routeLimitedHint = route.params?.limitedData === true || route.params?.isCurated === false;
   const { theme, accentColorHex, settings, language, t, isTraditionalChinese } = useAppSettings();
   const insets = useSafeAreaInsets();
   const { setChatContext } = useChatContext();
@@ -75,13 +96,28 @@ const USER_ID = user?.id;
   const [aiError, setAiError] = useState<string | null>(null);
 
   const [similarLoading, setSimilarLoading] = useState(false);
-  const [isSummaryExpanded, setIsSummaryExpanded] = useState(true);
+  const [whyMovedLoading, setWhyMovedLoading] = useState(false);
+  const [newsLoading, setNewsLoading] = useState(false);
+  const [whyMovedText, setWhyMovedText] = useState('');
+  const [similarStocks, setSimilarStocks] = useState<SimilarStock[]>([]);
+  const [newsItems, setNewsItems] = useState<NewsItem[]>([]);
+  const [deferredStarted, setDeferredStarted] = useState(false);
+  const [selectedChartRange, setSelectedChartRange] = useState<StockChartRange>('1M');
+  const [chartData, setChartData] = useState<ChartPoint[]>([]);
+  const [chartLoading, setChartLoading] = useState(false);
 
   const [bookmarkColor, setBookmarkColor] = useState('blue');
   const [saveLoading, setSaveLoading] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [helpKey, setHelpKey] = useState<HelpContentKey | null>(null);
 
   function formatStrength(value: number) {
+    if (isTraditionalChinese) {
+      if (value >= 4) return '偏強';
+      if (value >= 2) return '中等';
+      return '偏弱';
+    }
+
     if (value >= 4) return 'Strong';
     if (value >= 2) return 'Moderate';
     return 'Low';
@@ -94,6 +130,12 @@ const USER_ID = user?.id;
   }
 
   function formatRisk(value: number) {
+    if (isTraditionalChinese) {
+      if (value >= 3) return '偏高';
+      if (value >= 2) return '中等';
+      return '偏低';
+    }
+
     if (value >= 3) return 'High';
     if (value >= 2) return 'Medium';
     return 'Low';
@@ -112,13 +154,22 @@ const USER_ID = user?.id;
   }
 
   function formatMomentum(value: string) {
-    if (!value) return 'Unknown';
+    if (!value) {
+      return isTraditionalChinese ? '未明' : 'Unknown';
+    }
+
+    if (isTraditionalChinese) {
+      if (value === 'strong') return '偏強';
+      if (value === 'mixed') return '參差';
+      if (value === 'weak') return '偏弱';
+    }
+
     return value.charAt(0).toUpperCase() + value.slice(1);
   }
 
   function formatPublishedAt(value: number | string | null) {
     if (!value) {
-      return 'Publish time unavailable';
+      return isTraditionalChinese ? '時間未明' : 'Time unavailable';
     }
 
     const date =
@@ -127,7 +178,7 @@ const USER_ID = user?.id;
         : new Date(/^\d+$/.test(value) ? Number(value) * 1000 : value);
 
     if (Number.isNaN(date.getTime())) {
-      return 'Publish time unavailable';
+      return isTraditionalChinese ? '時間未明' : 'Time unavailable';
     }
 
     return date.toLocaleString([], {
@@ -168,11 +219,42 @@ const USER_ID = user?.id;
     }
   }
 
-  function openChatForStock(prefill: string = 'Explain this stock simply') {
+  async function fetchChartData(range: StockChartRange, signal?: AbortSignal) {
+    try {
+      setChartLoading(true);
+
+      const res = await axios.get<StockChartResponse>(
+        `${API_BASE_URL}/api/stocks/${ticker}/chart`,
+        {
+          params: { range },
+          signal,
+        }
+      );
+
+      setChartData(Array.isArray(res.data?.points) ? res.data.points : []);
+    } catch (err) {
+      if (signal?.aborted) {
+        return;
+      }
+      console.warn('Unable to load chart data:', err);
+      setChartData([]);
+    } finally {
+      if (!signal?.aborted) {
+        setChartLoading(false);
+      }
+    }
+  }
+
+  function openChatForStock(prefill?: string) {
+    const nextPrefill =
+      prefill ||
+      (isTraditionalChinese ? '用簡單方式解釋這隻股票' : 'Explain this stock in simple terms');
+    const sourceScreenLabel = isTraditionalChinese ? '股票詳情' : 'Stock Detail';
+
     navigation.getParent()?.navigate('Chat', {
       stockTicker: stock?.ticker || ticker,
-      sourceScreen: 'Stock Detail',
-      prefill,
+      sourceScreen: sourceScreenLabel,
+      prefill: nextPrefill,
     });
   }
 
@@ -180,8 +262,17 @@ const USER_ID = user?.id;
     try {
       setLoading(true);
       setError(null);
+      setAiExplanation('');
+      setAiError(null);
+      setWhyMovedText('');
+      setSimilarStocks([]);
+      setNewsItems([]);
+      setDeferredStarted(false);
+      setSimilarLoading(false);
+      setWhyMovedLoading(false);
+      setNewsLoading(false);
 
-      const res = await axios.get<StockSummary>(`${API_BASE_URL}/api/stocks/${ticker}`, {
+      const res = await axios.get<StockSummary>(`${API_BASE_URL}/api/stocks/${ticker}/basic`, {
         params: { language },
         signal,
       });
@@ -191,10 +282,86 @@ const USER_ID = user?.id;
         return;
       }
       console.warn(err);
-      setError('Unable to load stock details right now.');
+      setError(
+        isTraditionalChinese
+          ? '暫時無法載入股票詳情。'
+          : 'Unable to load stock details right now.'
+      );
     } finally {
       if (!signal?.aborted) {
         setLoading(false);
+      }
+    }
+  }
+
+  async function fetchWhyMoved(signal?: AbortSignal) {
+    try {
+      setWhyMovedLoading(true);
+
+      const res = await axios.get<{ text?: string }>(
+        `${API_BASE_URL}/api/stocks/${ticker}/why-moved`,
+        {
+          params: { language },
+          signal,
+        }
+      );
+
+      setWhyMovedText(res.data?.text || '');
+    } catch (err) {
+      if (signal?.aborted) {
+        return;
+      }
+      console.warn('Unable to load why-moved summary:', err);
+      setWhyMovedText('');
+    } finally {
+      if (!signal?.aborted) {
+        setWhyMovedLoading(false);
+      }
+    }
+  }
+
+  async function fetchNews(signal?: AbortSignal) {
+    try {
+      setNewsLoading(true);
+
+      const res = await axios.get<NewsItem[]>(`${API_BASE_URL}/api/stocks/${ticker}/news`, {
+        params: { language },
+        signal,
+      });
+
+      setNewsItems(Array.isArray(res.data) ? res.data : []);
+    } catch (err) {
+      if (signal?.aborted) {
+        return;
+      }
+      console.warn('Unable to load stock news:', err);
+      setNewsItems([]);
+    } finally {
+      if (!signal?.aborted) {
+        setNewsLoading(false);
+      }
+    }
+  }
+
+  async function fetchSimilarStocks(signal?: AbortSignal, exclude: string[] = []) {
+    try {
+      setSimilarLoading(true);
+
+      const res = await axios.get(`${API_BASE_URL}/api/stocks/${ticker}/similar`, {
+        params: { exclude: exclude.join(',') },
+        signal,
+      });
+
+      setSimilarStocks(Array.isArray(res.data) ? res.data : []);
+    } catch (err) {
+      if (signal?.aborted) {
+        return;
+      }
+      console.warn('Unable to load similar stocks:', err);
+      setSimilarStocks([]);
+    } finally {
+      if (!signal?.aborted) {
+        setSimilarLoading(false);
       }
     }
   }
@@ -213,10 +380,17 @@ const USER_ID = user?.id;
         language,
       });
 
-      setAiExplanation(res.data?.text || 'No AI explanation available.');
+      setAiExplanation(
+        res.data?.text ||
+          (isTraditionalChinese ? '暫時未有 AI 解釋。' : 'No AI explanation available.')
+      );
     } catch (err) {
       console.warn(err);
-      setAiError('Unable to generate AI text right now.');
+      setAiError(
+        isTraditionalChinese
+          ? '暫時無法產生 AI 內容。'
+          : 'Unable to generate AI text right now.'
+      );
     } finally {
       setAiLoading(false);
     }
@@ -226,31 +400,9 @@ const USER_ID = user?.id;
     if (!stock) return;
 
     try {
-      setSimilarLoading(true);
-
-      const exclude = stock.similarStocks.map((item) => item.ticker).join(',');
-
-      const res = await axios.get(
-        `${API_BASE_URL}/api/stocks/${stock.ticker}/similar`,
-        {
-          params: { exclude },
-        }
-      );
-
-      const newSimilar = Array.isArray(res.data) ? res.data : [];
-
-      setStock((prev) =>
-        prev
-          ? {
-              ...prev,
-              similarStocks: newSimilar,
-            }
-          : prev
-      );
+      await fetchSimilarStocks(undefined, similarStocks.map((item) => item.ticker));
     } catch (e) {
       console.warn(e);
-    } finally {
-      setSimilarLoading(false);
     }
   }
 
@@ -258,7 +410,7 @@ const USER_ID = user?.id;
     if (!stock) return;
   
     if (!USER_ID || !session?.access_token) {
-      setSaveMessage('Please log in first.');
+      setSaveMessage(isTraditionalChinese ? '請先登入。' : 'Please log in first.');
       return;
     }
   
@@ -279,21 +431,48 @@ const USER_ID = user?.id;
         }
       );
   
-      setSaveMessage('Saved to watchlist');
+      setSaveMessage(isTraditionalChinese ? '已儲存到自選股。' : 'Saved to watchlist');
     } catch (e) {
       console.warn(e);
-      setSaveMessage('Unable to save right now');
+      setSaveMessage(isTraditionalChinese ? '暫時無法儲存。' : 'Unable to save right now');
     } finally {
       setSaveLoading(false);
     }
   }
 
   useEffect(() => {
-    setIsSummaryExpanded(true);
     const controller = new AbortController();
     fetchStock(controller.signal);
     return () => controller.abort();
-  }, [ticker]);
+  }, [ticker, language]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchChartData(selectedChartRange, controller.signal);
+    return () => controller.abort();
+  }, [selectedChartRange, ticker]);
+
+  useEffect(() => {
+    if (loading || !stock?.ticker) {
+      return;
+    }
+
+    const controller = new AbortController();
+    setDeferredStarted(true);
+
+    const interactionTask = InteractionManager.runAfterInteractions(() => {
+      fetchWhyMoved(controller.signal);
+      fetchNews(controller.signal);
+      if (!routeLimitedHint && !stock?.limitedData && stock?.isCurated !== false) {
+        fetchSimilarStocks(controller.signal);
+      }
+    });
+
+    return () => {
+      controller.abort();
+      interactionTask.cancel();
+    };
+  }, [loading, stock?.ticker, stock?.limitedData, stock?.isCurated, routeLimitedHint, language]);
 
   useFocusEffect(
     useCallback(() => {
@@ -301,9 +480,30 @@ const USER_ID = user?.id;
         activeStock: String(ticker || '').toUpperCase(),
         activeTheme: null,
         activeSector: null,
-        sourceScreen: 'Stock Detail',
+        sourceScreen: isTraditionalChinese ? '股票詳情' : 'Stock Detail',
       });
-    }, [setChatContext, ticker])
+    }, [isTraditionalChinese, setChatContext, ticker])
+  );
+
+  const companyDescription = useMemo(
+    () =>
+      stock?.companyDescription ||
+      (isTraditionalChinese
+        ? '主要從事特定商業或服務業務。'
+        : 'Operates a specific commercial or service business.'),
+    [stock?.companyDescription, isTraditionalChinese]
+  );
+  const quickTakeaway = useMemo(
+    () =>
+      stock?.quickTakeaway ||
+      (isTraditionalChinese
+        ? '目前走勢較平衡，仍要看後續是否有更清楚方向。'
+        : 'The setup looks balanced for now, and it still needs a clearer next move.'),
+    [stock?.quickTakeaway, isTraditionalChinese]
+  );
+  const selectedHelpContent = useMemo(
+    () => getHelpContent(helpKey, language),
+    [helpKey, language]
   );
 
   if (loading) {
@@ -357,6 +557,12 @@ const USER_ID = user?.id;
   const surfaceCardColor = theme.card;
   const insetCardColor = settings.darkMode ? theme.background : '#f9fafb';
   const priceColor = stock.changePercent >= 0 ? '#047857' : '#b91c1c';
+  const isLimitedStock = routeLimitedHint || stock.limitedData === true || stock.isCurated === false;
+  const normalizedSector = String(stock.sector || '').trim().toLowerCase();
+  const normalizedIndustry = String(stock.industry || '').trim().toLowerCase();
+  const hasKnownIndustryContext =
+    Boolean(normalizedSector && !['unknown', '未知'].includes(normalizedSector)) ||
+    Boolean(normalizedIndustry && !['unknown', '未知'].includes(normalizedIndustry));
 
   return (
     <ScrollView
@@ -377,7 +583,27 @@ const USER_ID = user?.id;
         ]}
       >
         <Text style={[styles.ticker, { color: theme.text }]}>{stock.ticker}</Text>
-        <Text style={[styles.companyName, { color: theme.subtext }]}>{stock.name}</Text>
+        <View style={styles.companyNameRow}>
+          <Text style={[styles.companyName, { color: theme.subtext }]}>{stock.name}</Text>
+          {stock.logoUrl ? (
+            <Image
+              source={{ uri: stock.logoUrl }}
+              style={[styles.companyLogo, { backgroundColor: insetCardColor, borderColor: theme.border }]}
+              resizeMode="contain"
+            />
+          ) : (
+            <View
+              style={[
+                styles.companyLogoFallback,
+                { backgroundColor: insetCardColor, borderColor: theme.border },
+              ]}
+            >
+              <Text style={[styles.companyLogoFallbackText, { color: theme.text }]}>
+                {stock.ticker.charAt(0)}
+              </Text>
+            </View>
+          )}
+        </View>
         <Text style={[styles.price, { color: theme.text }]}>
           ${stock.price?.toFixed?.(2) ?? stock.price}
         </Text>
@@ -454,11 +680,11 @@ const USER_ID = user?.id;
         </Pressable>
         <View style={styles.askPromptRow}>
           {[
-            'What are the risks of this stock?',
-            'Why is this stock moving?',
-          ].map((question) => (
+            isTraditionalChinese ? '這隻股票有什麼風險？' : 'What are the risks of this stock?',
+            isTraditionalChinese ? '這隻股票為什麼在波動？' : 'Why is this stock moving?',
+          ].map((question, index) => (
             <Pressable
-              key={question}
+              key={`${index}-${question}`}
               style={[
                 styles.askPromptChip,
                 { backgroundColor: insetCardColor, borderColor: theme.border },
@@ -472,6 +698,78 @@ const USER_ID = user?.id;
           ))}
         </View>
       </View>
+
+      <MiniStockChart
+        points={chartData}
+        selectedRange={selectedChartRange}
+        loading={chartLoading}
+        onSelectRange={setSelectedChartRange}
+        theme={theme}
+        accentColorHex={accentColorHex}
+        isTraditionalChinese={isTraditionalChinese}
+      />
+
+      {isLimitedStock ? (
+        <View
+          style={[
+            styles.limitedDataNotice,
+            { backgroundColor: accentSoft, borderColor: accentBorder },
+          ]}
+        >
+          <Text style={[styles.limitedDataNoticeText, { color: theme.text }]}>
+            {isTraditionalChinese
+              ? '可用資料有限。此股票暫未納入 APinvest 精選主題清單。'
+              : 'Limited data available. This stock is not part of APinvest’s curated theme list yet.'}
+          </Text>
+        </View>
+      ) : null}
+
+      <View
+        style={[
+          styles.sectionCard,
+          {
+            backgroundColor: surfaceCardColor,
+            borderColor: theme.border,
+          },
+        ]}
+      >
+        <Text style={[styles.sectionTitle, { color: theme.text }]}>
+          {isTraditionalChinese ? '這間公司是做什麼的' : 'What this company does'}
+        </Text>
+        <Text style={[styles.storyText, { color: theme.text }]}>
+          {companyDescription}
+        </Text>
+      </View>
+
+      <View
+        style={[
+          styles.sectionCard,
+          {
+            backgroundColor: surfaceCardColor,
+            borderColor: theme.border,
+          },
+        ]}
+      >
+        <View style={styles.sectionTitleRow}>
+          <Text style={[styles.sectionTitle, { color: theme.text }]}>
+            {isTraditionalChinese ? '快速重點' : 'Quick takeaway'}
+          </Text>
+          <HelpIconButton onPress={() => setHelpKey('quickTakeaway')} />
+        </View>
+        <Text style={[styles.storyText, { color: theme.text }]}>
+          {quickTakeaway}
+        </Text>
+      </View>
+
+      {!isLimitedStock ? (
+        <WhyItMattersCard
+          block={stock.whyItMattersBlock}
+          theme={theme}
+          accentColorHex={accentColorHex}
+          isTraditionalChinese={isTraditionalChinese}
+          onPressHelp={() => setHelpKey('whyItMatters')}
+        />
+      ) : null}
 
       <View style={[
     styles.sectionCard,
@@ -521,91 +819,17 @@ const USER_ID = user?.id;
       borderColor: theme.border,
     },
   ]}>
-        <View style={styles.sectionHeaderRow}>
-          <Text style={[styles.sectionTitle, { color: theme.text }]}>{t('simpleSummary')}</Text>
-          <Pressable
-            style={[
-              styles.smallRefreshButton,
-              { backgroundColor: accentSoft, borderColor: accentBorder },
-            ]}
-            onPress={() => setIsSummaryExpanded((current) => !current)}
-          >
-            <Text style={[styles.smallRefreshButtonText, { color: accentColorHex }]}>
-              {isSummaryExpanded
-                ? isTraditionalChinese
-                  ? '收起'
-                  : 'Collapse'
-                : isTraditionalChinese
-                ? '展開'
-                : 'Expand'}
-            </Text>
-          </Pressable>
-        </View>
-        <Text
-          style={[styles.storyText, { color: theme.text }]}
-          numberOfLines={isSummaryExpanded ? undefined : 4}
-        >
-          {stock.story || (isTraditionalChinese ? '暫時未有摘要。' : 'No summary available yet.')}
-        </Text>
-      </View>
-
-      <View style={[
-    styles.sectionCard,
-    {
-      backgroundColor: surfaceCardColor,
-      borderColor: theme.border,
-    },
-  ]}>
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>{t('aiInsights')}</Text>
-        <Text style={[styles.helperText, { color: theme.subtext }]}>
-          {t('educationalOnly')}
-        </Text>
-
-        <View style={styles.aiButtonRow}>
-          <Pressable
-            style={[
-              styles.aiPrimaryButton,
-              { backgroundColor: accentColorHex },
-              aiLoading && styles.explainButtonDisabled,
-            ]}
-            onPress={() => handleAiMode('takeaway')}
-            disabled={aiLoading}
-          >
-            <Text style={styles.explainButtonText}>✨ {t('aiTakeaway')}</Text>
-          </Pressable>
-
-          <Pressable
-            style={[
-              styles.secondaryAiButton,
-              {
-                backgroundColor: accentSoft,
-                borderColor: accentBorder,
-              },
-              aiLoading && styles.explainButtonDisabled,
-            ]}
-            onPress={() => handleAiMode('beginner')}
-            disabled={aiLoading}
-          >
-            <Text style={[styles.secondaryAiButtonText, { color: accentColorHex }]}>
-              👶 {t('beginnerView')}
-            </Text>
-          </Pressable>
-        </View>
-
-        {aiError ? <Text style={styles.errorText}>{aiError}</Text> : null}
-
-        {aiExplanation ? (
-          <View
-            style={[
-              styles.aiCard,
-              { backgroundColor: insetCardColor, borderColor: theme.border },
-            ]}
-          >
-            <Text style={[styles.aiText, { color: theme.text }]}>{aiExplanation}</Text>
-          </View>
-        ) : (
+        <Text style={[styles.sectionTitle, { color: theme.text }]}>{t('whyItMoved')}</Text>
+        {whyMovedLoading ? (
           <Text style={[styles.helperText, { color: theme.subtext }]}>
-            {t('chooseAiOption')}
+            {isTraditionalChinese ? '正在載入近期變動原因...' : 'Loading recent move summary...'}
+          </Text>
+        ) : (
+          <Text style={[styles.storyText, { color: theme.text }]}>
+            {whyMovedText ||
+              (isTraditionalChinese
+                ? '暫時未有近期變動原因。'
+                : 'No recent move summary yet.')}
           </Text>
         )}
       </View>
@@ -617,7 +841,10 @@ const USER_ID = user?.id;
       borderColor: theme.border,
     },
   ]}>
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>{t('quickSignals')}</Text>
+        <View style={styles.sectionTitleRow}>
+          <Text style={[styles.sectionTitle, { color: theme.text }]}>{t('quickSignals')}</Text>
+          <HelpIconButton onPress={() => setHelpKey('quickSignals')} />
+        </View>
 
         <View style={styles.signalRow}>
           <View
@@ -706,104 +933,178 @@ const USER_ID = user?.id;
       borderColor: theme.border,
     },
   ]}>
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>{t('whyItMoved')}</Text>
-        <Text style={[styles.storyText, { color: theme.text }]}>
-          {stock.whyMoved ||
-            (isTraditionalChinese
-              ? '暫時未有股價變動摘要。'
-              : 'No movement summary available yet.')}
+        <View style={styles.sectionTitleRow}>
+          <Text style={[styles.sectionTitle, { color: theme.text }]}>{t('aiInsights')}</Text>
+          <HelpIconButton onPress={() => setHelpKey('aiInsights')} />
+        </View>
+        <Text style={[styles.helperText, { color: theme.subtext }]}>
+          {t('educationalOnly')}
         </Text>
-      </View>
 
-      <View style={[
-    styles.sectionCard,
-    {
-      backgroundColor: surfaceCardColor,
-      borderColor: theme.border,
-    },
-  ]}>
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>{t('industryContext')}</Text>
-        <Text style={[styles.metaText, { color: theme.text }]}>{t('sector')}: {stock.sector}</Text>
-        <Text style={[styles.metaText, { color: theme.text }]}>{t('industry')}: {stock.industry}</Text>
-      </View>
-
-      <View style={[
-    styles.sectionCard,
-    {
-      backgroundColor: surfaceCardColor,
-      borderColor: theme.border,
-    },
-  ]}>
-        <View style={styles.sectionHeaderRow}>
-          <Text style={[styles.sectionTitle, { color: theme.text }]}>{t('similarStocks')}</Text>
+        <View style={styles.aiButtonRow}>
           <Pressable
             style={[
-              styles.smallRefreshButton,
-              { backgroundColor: accentSoft, borderColor: accentBorder },
+              styles.aiPrimaryButton,
+              { backgroundColor: accentColorHex },
+              aiLoading && styles.explainButtonDisabled,
             ]}
-            onPress={refreshSimilarStocks}
-            disabled={similarLoading}
+            onPress={() => handleAiMode('takeaway')}
+            disabled={aiLoading}
           >
-            <Text style={[styles.smallRefreshButtonText, { color: accentColorHex }]}>
-              {similarLoading ? t('loading') : t('refresh')}
+            <Text style={styles.explainButtonText}>✨ {t('aiTakeaway')}</Text>
+          </Pressable>
+
+          <Pressable
+            style={[
+              styles.secondaryAiButton,
+              {
+                backgroundColor: accentSoft,
+                borderColor: accentBorder,
+              },
+              aiLoading && styles.explainButtonDisabled,
+            ]}
+            onPress={() => handleAiMode('beginner')}
+            disabled={aiLoading}
+          >
+            <Text style={[styles.secondaryAiButtonText, { color: accentColorHex }]}>
+              👶 {t('beginnerView')}
             </Text>
           </Pressable>
         </View>
 
-        {stock.similarStocks?.length ? (
-          stock.similarStocks.map((item, index) => (
-            <Pressable
-              key={`${item.ticker}-${index}`}
-              style={[
-                styles.listCard,
-                { backgroundColor: insetCardColor, borderColor: theme.border },
-              ]}
-              onPress={() =>
-                navigation.push('StockDetail', { ticker: item.ticker })
-              }
-            >
-              <Text style={[styles.listTicker, { color: theme.text }]}>{item.ticker}</Text>
-              <Text style={[styles.listReason, { color: theme.subtext }]}>{item.reason}</Text>
-              <Text style={[styles.tapHint, { color: accentColorHex }]}>{t('tapToOpen')}</Text>
-            </Pressable>
-          ))
+        {aiError ? <Text style={styles.errorText}>{aiError}</Text> : null}
+
+        {aiExplanation ? (
+          <View
+            style={[
+              styles.aiCard,
+              { backgroundColor: insetCardColor, borderColor: theme.border },
+            ]}
+          >
+            <Text style={[styles.aiText, { color: theme.text }]}>{aiExplanation}</Text>
+          </View>
         ) : (
-          <Text style={[styles.emptyText, { color: theme.subtext }]}>
-            {t('noSimilarStocksYet')}
+          <Text style={[styles.helperText, { color: theme.subtext }]}>
+            {t('chooseAiOption')}
           </Text>
         )}
       </View>
 
-      <View style={[
-    styles.sectionCard,
-    {
-      backgroundColor: surfaceCardColor,
-      borderColor: theme.border,
-    },
-  ]}>
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>{t('latestNews')}</Text>
-        {stock.news?.length ? (
-          stock.news.map((item, index) => (
+      {hasKnownIndustryContext ? (
+        <View style={[
+      styles.sectionCard,
+      {
+        backgroundColor: surfaceCardColor,
+        borderColor: theme.border,
+      },
+    ]}>
+          <Text style={[styles.sectionTitle, { color: theme.text }]}>{t('industryContext')}</Text>
+          <Text style={[styles.metaText, { color: theme.text }]}>{t('sector')}: {stock.sector}</Text>
+          <Text style={[styles.metaText, { color: theme.text }]}>{t('industry')}: {stock.industry}</Text>
+        </View>
+      ) : null}
+
+      {deferredStarted && !isLimitedStock ? (
+        <View style={[
+      styles.sectionCard,
+      {
+        backgroundColor: surfaceCardColor,
+        borderColor: theme.border,
+      },
+    ]}>
+          <View style={styles.sectionHeaderRow}>
+            <Text style={[styles.sectionTitle, { color: theme.text }]}>{t('similarStocks')}</Text>
             <Pressable
-              key={`${item.headline}-${index}`}
-              style={({ pressed }) => [
-                styles.newsCard,
-                { backgroundColor: insetCardColor, borderColor: theme.border },
-                pressed && styles.newsCardPressed,
+              style={[
+                styles.smallRefreshButton,
+                { backgroundColor: accentSoft, borderColor: accentBorder },
               ]}
-              onPress={() => handleOpenHeadline(item.url)}
+              onPress={refreshSimilarStocks}
+              disabled={similarLoading}
             >
-              <Text style={[styles.newsHeadline, { color: theme.text }]}>{item.headline}</Text>
-              <Text style={[styles.newsSource, { color: accentColorHex }]}>{item.source}</Text>
-              <Text style={[styles.newsPublished, { color: theme.subtext }]}>
-                {formatPublishedAt(item.datetime)}
+              <Text style={[styles.smallRefreshButtonText, { color: accentColorHex }]}>
+                {similarLoading ? t('loading') : t('refresh')}
               </Text>
             </Pressable>
-          ))
-        ) : (
-          <Text style={[styles.emptyText, { color: theme.subtext }]}>{t('noRecentNews')}</Text>
-        )}
-      </View>
+          </View>
+
+          {similarLoading && !similarStocks.length ? (
+            <Text style={[styles.helperText, { color: theme.subtext }]}>
+              {isTraditionalChinese ? '正在載入相似股票...' : 'Loading similar stocks...'}
+            </Text>
+          ) : similarStocks.length ? (
+            similarStocks.map((item) => (
+              <Pressable
+                key={item.ticker}
+                style={[
+                  styles.listCard,
+                  { backgroundColor: insetCardColor, borderColor: theme.border },
+                ]}
+                onPress={() =>
+                  navigation.push('StockDetail', { ticker: item.ticker })
+                }
+              >
+                <Text style={[styles.listTicker, { color: theme.text }]}>{item.ticker}</Text>
+                <Text style={[styles.listReason, { color: theme.subtext }]}>{item.reason}</Text>
+                <Text style={[styles.tapHint, { color: accentColorHex }]}>{t('tapToOpen')}</Text>
+              </Pressable>
+            ))
+          ) : (
+            <Text style={[styles.emptyText, { color: theme.subtext }]}>
+              {t('noSimilarStocksYet')}
+            </Text>
+          )}
+        </View>
+      ) : null}
+
+      {deferredStarted ? (
+        <View style={[
+      styles.sectionCard,
+      {
+        backgroundColor: surfaceCardColor,
+        borderColor: theme.border,
+      },
+    ]}>
+          <Text style={[styles.sectionTitle, { color: theme.text }]}>{t('latestNews')}</Text>
+          {newsLoading && !newsItems.length ? (
+            <Text style={[styles.helperText, { color: theme.subtext }]}>
+              {isTraditionalChinese ? '正在載入最新消息...' : 'Loading latest news...'}
+            </Text>
+          ) : newsItems.length ? (
+            newsItems.map((item, index) => (
+              <Pressable
+                key={`${item.headline}-${item.source}-${String(item.datetime ?? index)}`}
+                style={({ pressed }) => [
+                  styles.newsCard,
+                  { backgroundColor: insetCardColor, borderColor: theme.border },
+                  pressed && styles.newsCardPressed,
+                ]}
+                onPress={() => handleOpenHeadline(item.url)}
+              >
+                <Text style={[styles.newsHeadline, { color: theme.text }]}>{item.headline}</Text>
+                {item.translated && item.originalHeadline ? (
+                  <Text style={[styles.newsOriginalHeadline, { color: theme.subtext }]}>
+                    {item.originalHeadline}
+                  </Text>
+                ) : null}
+                <Text style={[styles.newsSource, { color: accentColorHex }]}>{item.source}</Text>
+                <Text style={[styles.newsPublished, { color: theme.subtext }]}>
+                  {formatPublishedAt(item.datetime)}
+                </Text>
+              </Pressable>
+            ))
+          ) : (
+            <Text style={[styles.emptyText, { color: theme.subtext }]}>{t('noRecentNews')}</Text>
+          )}
+        </View>
+      ) : null}
+
+      <HelpModal
+        visible={!!helpKey}
+        title={selectedHelpContent.title}
+        description={selectedHelpContent.lines}
+        onClose={() => setHelpKey(null)}
+      />
     </ScrollView>
   );
 }
@@ -814,7 +1115,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#f4f7fb',
   },
   contentContainer: {
-    padding: 18,
+    padding: UI.screenPadding,
   },
   centerState: {
     flex: 1,
@@ -839,7 +1140,7 @@ const styles = StyleSheet.create({
     marginTop: 16,
     paddingHorizontal: 16,
     paddingVertical: 12,
-    borderRadius: 12,
+    borderRadius: UI.cardRadiusSm,
     
   },
   retryButtonText: {
@@ -848,8 +1149,8 @@ const styles = StyleSheet.create({
   },
   heroCard: {
     backgroundColor: '#111827',
-    borderRadius: 22,
-    padding: 20,
+    borderRadius: UI.cardRadiusLg,
+    padding: UI.cardPaddingLg,
     marginBottom: 16,
     borderWidth: 1,
     borderColor: '#1f2937',
@@ -859,13 +1160,37 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: '#fff',
   },
+  companyNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  companyLogo: {
+    width: 68,
+    height: 68,
+    borderRadius: 18,
+    borderWidth: 1,
+  },
+  companyLogoFallback: {
+    width: 68,
+    height: 68,
+    borderRadius: 18,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  companyLogoFallbackText: {
+    fontSize: 26,
+    fontWeight: '800',
+  },
   companyName: {
-    marginTop: 6,
     fontSize: 15,
     color: '#d1d5db',
+    flexShrink: 1,
+    paddingRight: 10,
   },
   price: {
-    marginTop: 18,
+    marginTop: 10,
     fontSize: 30,
     fontWeight: '800',
     color: '#fff',
@@ -884,7 +1209,7 @@ const styles = StyleSheet.create({
     marginTop: 14,
     alignSelf: 'flex-start',
     borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: UI.cardRadiusSm,
     paddingHorizontal: 14,
     paddingVertical: 10,
   },
@@ -900,7 +1225,7 @@ const styles = StyleSheet.create({
   },
   askPromptChip: {
     borderWidth: 1,
-    borderRadius: 999,
+    borderRadius: UI.chipRadius,
     paddingHorizontal: 12,
     paddingVertical: 8,
   },
@@ -910,7 +1235,7 @@ const styles = StyleSheet.create({
   },
   performanceCard: {
     flex: 1,
-    borderRadius: 14,
+    borderRadius: UI.cardRadiusSm,
     paddingVertical: 12,
     paddingHorizontal: 10,
     borderWidth: 1,
@@ -927,11 +1252,24 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '800',
   },
+  limitedDataNotice: {
+    borderWidth: 1,
+    borderRadius: UI.cardRadiusMd,
+    paddingHorizontal: UI.cardPaddingSm,
+    paddingVertical: 12,
+    marginBottom: UI.sectionGap - 2,
+  },
+  limitedDataNoticeText: {
+    fontSize: 13,
+    lineHeight: 19,
+    fontWeight: '700',
+  },
   sectionCard: {
     backgroundColor: '#fff',
-    borderRadius: 22,
-    padding: 18,
-    marginBottom: 16,
+    borderRadius: UI.cardRadiusLg,
+    paddingHorizontal: UI.cardPaddingMd,
+    paddingVertical: UI.cardPaddingMd + 4,
+    marginBottom: UI.sectionGap - 2,
     borderColor: '#edf1f5',
     shadowColor: '#000',
     shadowOpacity: 0.05,
@@ -944,6 +1282,11 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: '#111827',
   },
+  sectionTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
   sectionHeaderRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -952,15 +1295,17 @@ const styles = StyleSheet.create({
   },
   storyText: {
     fontSize: 15,
-    lineHeight: 23,
+    lineHeight: 24,
     color: '#374151',
     marginTop: 12,
+    flexShrink: 1,
+    width: '100%',
   },
   explainButton: {
     flex: 1,
     
     paddingVertical: 14,
-    borderRadius: 16,
+    borderRadius: UI.cardRadiusSm,
     alignItems: 'center',
   },
   explainButtonDisabled: {
@@ -975,13 +1320,13 @@ const styles = StyleSheet.create({
     marginTop: 12,
     backgroundColor: '#111827',
     paddingVertical: 14,
-    borderRadius: 16,
+    borderRadius: UI.cardRadiusSm,
     alignItems: 'center',
   },
   aiPrimaryButton: {
     flex: 1,
     paddingVertical: 14,
-    borderRadius: 16,
+    borderRadius: UI.cardRadiusSm,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1006,8 +1351,8 @@ const styles = StyleSheet.create({
     borderColor: '#111827',
   },
   aiCard: {
-    borderRadius: 16,
-    padding: 16,
+    borderRadius: UI.cardRadiusSm,
+    padding: UI.cardPaddingSm,
     borderWidth: 1,
     width: '100%',
   },
@@ -1037,7 +1382,7 @@ const styles = StyleSheet.create({
   },
   signalBox: {
     flex: 1,
-    borderRadius: 16,
+    borderRadius: UI.cardRadiusSm,
     padding: 14,
     borderWidth: 1,
   },
@@ -1059,7 +1404,7 @@ const styles = StyleSheet.create({
     marginTop: 12,
   },
   listCard: {
-    borderRadius: 16,
+    borderRadius: UI.cardRadiusSm,
     padding: 14,
     marginBottom: 10,
     borderWidth: 1,
@@ -1081,7 +1426,7 @@ const styles = StyleSheet.create({
     color: '#3730a3',
   },
   newsCard: {
-    borderRadius: 16,
+    borderRadius: UI.cardRadiusSm,
     padding: 14,
     marginTop: 12,
     borderWidth: 1,
@@ -1095,6 +1440,12 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#111827',
     lineHeight: 21,
+  },
+  newsOriginalHeadline: {
+    marginTop: 6,
+    fontSize: 12,
+    lineHeight: 18,
+    color: '#6b7280',
   },
   newsSource: {
     marginTop: 8,
@@ -1122,7 +1473,7 @@ const styles = StyleSheet.create({
   secondaryAiButton: {
     flex: 1,
     paddingVertical: 14,
-    borderRadius: 16,
+    borderRadius: UI.cardRadiusSm,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
@@ -1135,7 +1486,7 @@ const styles = StyleSheet.create({
   smallRefreshButton: {
     paddingHorizontal: 12,
     paddingVertical: 8,
-    borderRadius: 12,
+    borderRadius: UI.smallButtonRadius,
     borderWidth: 1,
   },
   smallRefreshButtonText: {

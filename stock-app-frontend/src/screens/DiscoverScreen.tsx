@@ -1,6 +1,10 @@
 import { API_BASE_URL } from '../config';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import HelpIconButton from '../components/HelpIconButton';
+import HelpModal from '../components/HelpModal';
+import WhyItMattersCard, { WhyItMattersBlock } from '../components/WhyItMattersCard';
 import { useAppSettings } from '../context/SettingsContext';
+import { getHelpContent, HelpContentKey } from '../lib/helpContent';
 import {
   ActivityIndicator,
   Pressable,
@@ -11,8 +15,10 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import axios from 'axios';
+import { UI } from '../styles/uiTokens';
 
 type DiscoverThemeCard = {
   name: string;
@@ -42,8 +48,297 @@ type DiscoverDashboardResponse = {
   updatedAt?: string;
 };
 
+type DiscoverThemeTone = 'top' | 'trending' | 'beginner';
+
+const AUTO_SCROLL_STEP_PX = 0.9;
+const AUTO_SCROLL_INTERVAL_MS = 40;
+const AUTO_SCROLL_RESUME_DELAY_MS = 2800;
+
 function formatSignedPercent(value: number) {
   return `${value >= 0 ? '+' : ''}${value.toFixed(2)}%`;
+}
+
+function buildDiscoverWhyItMattersBlock(
+  themeItem: DiscoverThemeCard,
+  isTraditionalChinese: boolean
+): WhyItMattersBlock | null {
+  const explanation = themeItem.explanation?.trim();
+  const leaders = themeItem.leaders?.filter(Boolean) || [];
+  const industryGroups = themeItem.industryGroups?.filter(Boolean) || [];
+  const leaderSummary = leaders.slice(0, 3).join(', ');
+  const groupSummary = industryGroups
+    .slice(0, 2)
+    .join(isTraditionalChinese ? '、' : ' and ');
+
+  if (!themeItem.name && !explanation) {
+    return null;
+  }
+
+  if (isTraditionalChinese) {
+    return {
+      headline: `${themeItem.name} 為什麼值得留意？`,
+      whyItMatters:
+        (hasCjk(explanation) ? explanation : '') ||
+        `${themeItem.name} 把同一個市場概念放在一起，方便你快速理解。`,
+      whyNow:
+        themeItem.averageChangePercent >= 0
+          ? `這個主題最近偏強，平均變動約為 ${formatSignedPercent(themeItem.averageChangePercent)}。`
+          : `這個主題最近波動較大，平均變動約為 ${formatSignedPercent(themeItem.averageChangePercent)}。`,
+      whatToWatch: `先看代表股是否仍在帶動，再看是否有更多相關股票一起跟上。`,
+      riskNote:
+        themeItem.breadthPercent >= 60
+          ? '即使參與面較廣，熱度也可能很快降溫。'
+          : '如果只靠少數股票帶動，主題可能看起來比實際更強。',
+    };
+  }
+
+  return {
+    headline: `Why ${themeItem.name} matters`,
+    whyItMatters:
+      (!hasCjk(explanation) ? explanation : '') ||
+      `${themeItem.name} groups one market idea in a simple way.`,
+    whyNow:
+      themeItem.averageChangePercent >= 0
+        ? `This theme has stayed strong lately, with an average move of ${formatSignedPercent(themeItem.averageChangePercent)}.`
+        : `This theme has been moving around more lately, with an average move of ${formatSignedPercent(themeItem.averageChangePercent)}.`,
+    whatToWatch: `Start with ${leaderSummary || themeItem.name}, then see whether ${groupSummary || 'related groups'} are moving too.`,
+    riskNote:
+      themeItem.breadthPercent >= 60
+        ? 'Even broad participation can cool off quickly.'
+        : 'If only a few stocks are carrying it, the theme can look stronger than it is.',
+  };
+}
+
+function trimSentence(text: string) {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) {
+    return '';
+  }
+
+  const match = clean.match(/^(.+?[.!?。！？])(?:\s|$)/);
+  return (match ? match[1] : clean).trim();
+}
+
+function shortenPreview(text: string, maxLength = 80) {
+  const clean = trimSentence(text);
+  if (!clean) {
+    return '';
+  }
+
+  if (clean.length <= maxLength) {
+    return clean;
+  }
+
+  const shortened = clean.slice(0, maxLength).trim();
+  const lastSpace = shortened.lastIndexOf(' ');
+  if (lastSpace > 36) {
+    return `${shortened.slice(0, lastSpace).trim()}...`;
+  }
+
+  return `${shortened}...`;
+}
+
+function hasCjk(text?: string) {
+  return /[\u3400-\u9fff]/.test(text || '');
+}
+
+function classifyDiscoverTheme(
+  themeItem: DiscoverThemeCard,
+  tone: DiscoverThemeTone,
+  isTraditionalChinese: boolean
+) {
+  const joined = [
+    themeItem.name,
+    themeItem.sectorName,
+    ...(themeItem.industryGroups || []),
+  ]
+    .join(' ')
+    .toLowerCase();
+
+  let styleLabel: string | null = null;
+
+  if (
+    /(ai|cloud|cyber|software|chip|semi|memory|platform|e-commerce|digital|biotech)/.test(
+      joined
+    )
+  ) {
+    styleLabel = isTraditionalChinese ? '成長型' : 'Growth';
+  } else if (
+    /(food|beverage|household|defensive|pharmaceutical|medical|utilities|reit|stable)/.test(
+      joined
+    )
+  ) {
+    styleLabel = isTraditionalChinese ? '防守型' : 'Defensive';
+  } else if (
+    /(travel|energy|oil|gas|infrastructure|transport|aerospace|industrial|bank|consumer discretionary|automobile)/.test(
+      joined
+    )
+  ) {
+    styleLabel = isTraditionalChinese ? '週期型' : 'Cyclical';
+  }
+
+  const beginnerFriendly =
+    tone === 'beginner' ||
+    /(big tech|food|beverage|banks|e-commerce|pharmaceutical|cloud|ai)/.test(joined);
+
+  const badges = [styleLabel, beginnerFriendly ? (isTraditionalChinese ? '新手友好' : 'Beginner-friendly') : null]
+    .filter(Boolean)
+    .slice(0, 2) as string[];
+
+  return {
+    styleLabel,
+    beginnerFriendly,
+    badges,
+  };
+}
+
+function buildDiscoverPreviewText(
+  themeItem: DiscoverThemeCard,
+  tone: DiscoverThemeTone,
+  isTraditionalChinese: boolean
+) {
+  const firstLeader = themeItem.leaders?.find(Boolean);
+
+  if (tone === 'top') {
+    return isTraditionalChinese
+      ? `${themeItem.name} 由 ${firstLeader || '領先股票'} 帶動，整體表現較廣。`
+      : `${themeItem.name} is led by ${firstLeader || 'key names'} with broad strength.`;
+  }
+
+  if (tone === 'trending') {
+    return isTraditionalChinese
+      ? `${themeItem.name} 最近升溫較快，短線關注正在增加。`
+      : `${themeItem.name} is heating up and drawing fresh attention.`;
+  }
+
+  const explanationPreview = shortenPreview(themeItem.explanation || '');
+  if (
+    explanationPreview &&
+    ((isTraditionalChinese && hasCjk(explanationPreview)) ||
+      (!isTraditionalChinese && !hasCjk(explanationPreview)))
+  ) {
+    return explanationPreview;
+  }
+
+  return isTraditionalChinese
+    ? `${themeItem.name} 較易理解，適合作為起步主題。`
+    : `${themeItem.name} is easier to understand as a starting theme.`;
+}
+
+function useAutoHorizontalScroll(enabled: boolean) {
+  const scrollRef = useRef<ScrollView | null>(null);
+  const metricsRef = useRef({
+    contentWidth: 0,
+    containerWidth: 0,
+    offsetX: 0,
+    paused: false,
+    reachedEnd: false,
+  });
+  const resumeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearResumeTimeout = useCallback(() => {
+    if (resumeTimeoutRef.current) {
+      clearTimeout(resumeTimeoutRef.current);
+      resumeTimeoutRef.current = null;
+    }
+  }, []);
+
+  const scheduleResume = useCallback(() => {
+    clearResumeTimeout();
+    resumeTimeoutRef.current = setTimeout(() => {
+      const metrics = metricsRef.current;
+      const maxOffset = Math.max(0, metrics.contentWidth - metrics.containerWidth);
+
+      if (maxOffset > 0 && metrics.offsetX < maxOffset - 1) {
+        metrics.paused = false;
+        metrics.reachedEnd = false;
+      }
+    }, AUTO_SCROLL_RESUME_DELAY_MS);
+  }, [clearResumeTimeout]);
+
+  const pauseForInteraction = useCallback(() => {
+    const metrics = metricsRef.current;
+    metrics.paused = true;
+    scheduleResume();
+  }, [scheduleResume]);
+
+  useEffect(() => {
+    if (!enabled) {
+      return;
+    }
+
+    const interval = setInterval(() => {
+      const metrics = metricsRef.current;
+      const maxOffset = Math.max(0, metrics.contentWidth - metrics.containerWidth);
+
+      if (
+        metrics.paused ||
+        metrics.reachedEnd ||
+        maxOffset <= 0 ||
+        !scrollRef.current
+      ) {
+        return;
+      }
+
+      const nextOffset = Math.min(metrics.offsetX + AUTO_SCROLL_STEP_PX, maxOffset);
+      metrics.offsetX = nextOffset;
+      scrollRef.current.scrollTo({ x: nextOffset, animated: false });
+
+      if (nextOffset >= maxOffset - 1) {
+        metrics.reachedEnd = true;
+        metrics.paused = true;
+        clearResumeTimeout();
+      }
+    }, AUTO_SCROLL_INTERVAL_MS);
+
+    return () => {
+      clearInterval(interval);
+      clearResumeTimeout();
+    };
+  }, [clearResumeTimeout, enabled]);
+
+  const handleContentSizeChange = useCallback((width: number) => {
+    const metrics = metricsRef.current;
+    metrics.contentWidth = width;
+    metrics.reachedEnd = false;
+  }, []);
+
+  const handleLayout = useCallback((event: any) => {
+    const metrics = metricsRef.current;
+    metrics.containerWidth = event.nativeEvent.layout.width;
+    metrics.reachedEnd = false;
+  }, []);
+
+  const handleScroll = useCallback((event: any) => {
+    metricsRef.current.offsetX = event.nativeEvent.contentOffset.x;
+  }, []);
+
+  const handleTouchStart = useCallback(() => {
+    pauseForInteraction();
+  }, [pauseForInteraction]);
+
+  const handleScrollBeginDrag = useCallback(() => {
+    pauseForInteraction();
+  }, [pauseForInteraction]);
+
+  const handleScrollEndDrag = useCallback(() => {
+    scheduleResume();
+  }, [scheduleResume]);
+
+  const handleMomentumScrollEnd = useCallback(() => {
+    scheduleResume();
+  }, [scheduleResume]);
+
+  return {
+    scrollRef,
+    handleContentSizeChange,
+    handleLayout,
+    handleScroll,
+    handleTouchStart,
+    handleScrollBeginDrag,
+    handleScrollEndDrag,
+    handleMomentumScrollEnd,
+  };
 }
 
 export default function DiscoverScreen({ navigation }: any) {
@@ -54,9 +349,18 @@ export default function DiscoverScreen({ navigation }: any) {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expandedCategories, setExpandedCategories] = useState<string[]>(['Technology']);
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const [helpKey, setHelpKey] = useState<HelpContentKey | null>(null);
+  const topThemesAutoScroll = useAutoHorizontalScroll(Boolean(dashboard?.topThemes?.length));
+  const trendingAutoScroll = useAutoHorizontalScroll(Boolean(dashboard?.trendingNow?.length));
+  const beginnerAutoScroll = useAutoHorizontalScroll(Boolean(dashboard?.beginnerPicks?.length));
 
   const accentSoft = useMemo(() => `${accentColorHex}14`, [accentColorHex]);
   const accentBorder = useMemo(() => `${accentColorHex}30`, [accentColorHex]);
+  const selectedHelpContent = useMemo(
+    () => getHelpContent(helpKey, language),
+    [helpKey, language]
+  );
 
   async function fetchDashboard(isRefreshing = false, signal?: AbortSignal) {
     try {
@@ -88,10 +392,25 @@ export default function DiscoverScreen({ navigation }: any) {
   }
 
   useEffect(() => {
-    const controller = new AbortController();
-    fetchDashboard(false, controller.signal);
-    return () => controller.abort();
+    setHasLoaded(false);
   }, [isTraditionalChinese, language]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (hasLoaded) {
+        return;
+      }
+
+      const controller = new AbortController();
+      fetchDashboard(false, controller.signal).finally(() => {
+        if (!controller.signal.aborted) {
+          setHasLoaded(true);
+        }
+      });
+
+      return () => controller.abort();
+    }, [hasLoaded, language, isTraditionalChinese])
+  );
 
   function openTheme(themeName: string) {
     navigation.navigate('Home', {
@@ -108,11 +427,14 @@ export default function DiscoverScreen({ navigation }: any) {
     );
   }
 
-  function renderThemeCard(themeItem: DiscoverThemeCard, tone: 'top' | 'trending' | 'beginner') {
+  function renderThemeCard(themeItem: DiscoverThemeCard, tone: DiscoverThemeTone) {
     const positive = themeItem.averageChangePercent >= 0;
     const performanceColor = positive ? '#15803d' : '#b91c1c';
     const toneBackground =
       tone === 'top' ? accentSoft : tone === 'trending' ? '#fef3c7' : '#e0f2fe';
+    const whyItMattersBlock = buildDiscoverWhyItMattersBlock(themeItem, isTraditionalChinese);
+    const classification = classifyDiscoverTheme(themeItem, tone, isTraditionalChinese);
+    const leadersText = themeItem.leaders.slice(0, 2).join(', ');
 
     return (
       <Pressable
@@ -148,16 +470,71 @@ export default function DiscoverScreen({ navigation }: any) {
 
         <Text style={[styles.themeCardTitle, { color: theme.text }]}>{themeItem.name}</Text>
         <Text style={[styles.themeCardSector, { color: theme.subtext }]}>{themeItem.sectorName}</Text>
-        <Text style={[styles.themeCardExplanation, { color: theme.text }]}>
-          {themeItem.explanation}
-        </Text>
+        {classification.badges.length ? (
+          <View style={styles.badgeRow}>
+            {classification.badges.map((badge, index) => (
+              <View
+                key={`${themeItem.slug}-${badge}-${index}`}
+                style={[
+                  styles.metaBadge,
+                  {
+                    backgroundColor:
+                      badge === (isTraditionalChinese ? '新手友好' : 'Beginner-friendly')
+                        ? `${accentColorHex}12`
+                        : theme.background,
+                    borderColor:
+                      badge === (isTraditionalChinese ? '新手友好' : 'Beginner-friendly')
+                        ? `${accentColorHex}2e`
+                        : theme.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.metaBadgeText,
+                    {
+                      color:
+                        badge === (isTraditionalChinese ? '新手友好' : 'Beginner-friendly')
+                          ? accentColorHex
+                          : theme.subtext,
+                    },
+                  ]}
+                >
+                  {badge}
+                </Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+        <WhyItMattersCard
+          block={whyItMattersBlock}
+          previewTextOverride={buildDiscoverPreviewText(themeItem, tone, isTraditionalChinese)}
+          compactInCard
+          theme={theme}
+          accentColorHex={accentColorHex}
+          isTraditionalChinese={isTraditionalChinese}
+        />
         <Text style={[styles.themeCardIndustryGroups, { color: theme.subtext }]}>
-          {themeItem.industryGroups.join(' · ')}
+          {tone === 'top'
+            ? isTraditionalChinese
+              ? `領先股票：${leadersText || themeItem.name}`
+              : `Leaders: ${leadersText || themeItem.name}`
+            : tone === 'trending'
+            ? isTraditionalChinese
+              ? `關注重點：${themeItem.industryGroups.slice(0, 2).join(' · ')}`
+              : `Focus: ${themeItem.industryGroups.slice(0, 2).join(' · ')}`
+            : isTraditionalChinese
+            ? `從這裡開始：${leadersText || themeItem.name}`
+            : `Start here: ${leadersText || themeItem.name}`}
         </Text>
 
         <View style={styles.themeStatRow}>
           <Text style={[styles.themeStatLabel, { color: theme.subtext }]}>
-            {themeItem.stockCount} stocks
+            {tone === 'beginner'
+              ? isTraditionalChinese
+                ? '較容易作為起步主題'
+                : 'Easier starting point'
+              : `${themeItem.stockCount} ${isTraditionalChinese ? '隻股票' : 'stocks'}`}
           </Text>
           <Text style={[styles.themeStatValue, { color: performanceColor }]}>
             {formatSignedPercent(themeItem.averageChangePercent)}
@@ -166,10 +543,14 @@ export default function DiscoverScreen({ navigation }: any) {
 
         <View style={styles.themeStatRow}>
           <Text style={[styles.themeStatLabel, { color: theme.subtext }]}>
-            Breadth {themeItem.breadthPercent.toFixed(0)}%
+            {isTraditionalChinese
+              ? `參與面 ${themeItem.breadthPercent.toFixed(0)}%`
+              : `Breadth ${themeItem.breadthPercent.toFixed(0)}%`}
           </Text>
           <Text style={[styles.themeStatLabel, { color: theme.text }]}>
-            Leaders {themeItem.leaders.slice(0, 2).join(', ')}
+            {isTraditionalChinese
+              ? `龍頭股 ${themeItem.leaders.slice(0, 2).join(', ')}`
+              : `Leaders ${themeItem.leaders.slice(0, 2).join(', ')}`}
           </Text>
         </View>
       </Pressable>
@@ -261,28 +642,140 @@ export default function DiscoverScreen({ navigation }: any) {
         </Text>
         <Text style={[styles.headerSubtitle, { color: theme.subtext }]}>
           {isTraditionalChinese
-            ? '查看整體最強的投資主線、正在升溫的主題、可瀏覽的大分類，以及一些適合新手的起步方向。'
-            : 'See the strongest overall ideas, the themes gaining momentum, broad categories to browse, and a few curated starting points for beginners.'}
+            ? '查看最強主題、最近升溫的方向、大分類，以及新手起步點。'
+            : 'See the strongest themes, recent pickups, broad categories, and beginner starting points.'}
         </Text>
       </View>
 
       <View style={styles.sectionHeader}>
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>
-          {isTraditionalChinese ? '熱門主題' : 'Top Themes'}
-        </Text>
+        <View style={styles.sectionTitleRow}>
+          <Text style={[styles.sectionTitle, { color: theme.text }]}>
+            {isTraditionalChinese ? '熱門主題' : 'Top Themes'}
+          </Text>
+          <HelpIconButton onPress={() => setHelpKey('topThemes')} />
+        </View>
         <Text style={[styles.sectionSubtitle, { color: theme.subtext }]}>
           {isTraditionalChinese
-            ? '根據近期表現、市場廣度、領先股票和輕度編輯加權得出的整體最強主題。'
-            : 'Strongest overall themes based on recent stock performance, breadth, leaders, and a light editorial boost.'}
+            ? '這裡聚焦整體最強、領先最清楚的主題。'
+            : 'These are the strongest overall themes, with clear leadership.'}
         </Text>
       </View>
 
       <ScrollView
+        ref={topThemesAutoScroll.scrollRef}
         horizontal
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={styles.horizontalRow}
+        onContentSizeChange={topThemesAutoScroll.handleContentSizeChange}
+        onLayout={topThemesAutoScroll.handleLayout}
+        onScroll={topThemesAutoScroll.handleScroll}
+        onTouchStart={topThemesAutoScroll.handleTouchStart}
+        onScrollBeginDrag={topThemesAutoScroll.handleScrollBeginDrag}
+        onScrollEndDrag={topThemesAutoScroll.handleScrollEndDrag}
+        onMomentumScrollEnd={topThemesAutoScroll.handleMomentumScrollEnd}
+        scrollEventThrottle={16}
       >
         {dashboard.topThemes.slice(0, 6).map((themeItem) => renderThemeCard(themeItem, 'top'))}
+      </ScrollView>
+
+      <View style={styles.sectionHeader}>
+        <Text style={[styles.sectionTitle, { color: theme.text }]}>
+          {isTraditionalChinese ? '最新走勢' : 'Trending Now'}
+        </Text>
+        <Text style={[styles.sectionSubtitle, { color: theme.subtext }]}>
+          {isTraditionalChinese
+            ? '這裡看的是最近升溫較快、關注度正在提高的主題。'
+            : 'These themes are heating up and drawing fresh attention.'}
+        </Text>
+      </View>
+
+      <ScrollView
+        ref={trendingAutoScroll.scrollRef}
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.horizontalRow}
+        onContentSizeChange={trendingAutoScroll.handleContentSizeChange}
+        onLayout={trendingAutoScroll.handleLayout}
+        onScroll={trendingAutoScroll.handleScroll}
+        onTouchStart={trendingAutoScroll.handleTouchStart}
+        onScrollBeginDrag={trendingAutoScroll.handleScrollBeginDrag}
+        onScrollEndDrag={trendingAutoScroll.handleScrollEndDrag}
+        onMomentumScrollEnd={trendingAutoScroll.handleMomentumScrollEnd}
+        scrollEventThrottle={16}
+      >
+        {dashboard.trendingNow.slice(0, 5).map((themeItem) => renderThemeCard(themeItem, 'trending'))}
+      </ScrollView>
+
+      <View style={styles.sectionHeader}>
+        <View style={styles.sectionTitleRow}>
+          <Text style={[styles.sectionTitle, { color: theme.text }]}>
+            {isTraditionalChinese ? '新手精選' : 'Beginner Picks'}
+          </Text>
+          <HelpIconButton onPress={() => setHelpKey('beginnerPicks')} />
+        </View>
+        <Text style={[styles.sectionSubtitle, { color: theme.subtext }]}>
+          {isTraditionalChinese
+            ? '從這裡開始會更容易，因為這些主題較熟悉，也較容易理解。'
+            : 'Start here: these themes are more familiar and easier to understand.'}
+        </Text>
+      </View>
+
+      <ScrollView
+        ref={beginnerAutoScroll.scrollRef}
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.horizontalRow}
+        onContentSizeChange={beginnerAutoScroll.handleContentSizeChange}
+        onLayout={beginnerAutoScroll.handleLayout}
+        onScroll={beginnerAutoScroll.handleScroll}
+        onTouchStart={beginnerAutoScroll.handleTouchStart}
+        onScrollBeginDrag={beginnerAutoScroll.handleScrollBeginDrag}
+        onScrollEndDrag={beginnerAutoScroll.handleScrollEndDrag}
+        onMomentumScrollEnd={beginnerAutoScroll.handleMomentumScrollEnd}
+        scrollEventThrottle={16}
+      >
+        {dashboard.beginnerPicks.map((themeItem) => (
+          <Pressable
+            key={`beginner-${themeItem.slug}`}
+            style={({ pressed }) => [
+              styles.beginnerCard,
+              styles.beginnerCardHorizontal,
+              {
+                backgroundColor: theme.card,
+                borderColor: theme.border,
+              },
+              pressed && styles.cardPressed,
+            ]}
+            onPress={() => openTheme(themeItem.name)}
+          >
+            <View style={styles.beginnerTopRow}>
+              <View>
+                <Text style={[styles.beginnerTitle, { color: theme.text }]}>{themeItem.name}</Text>
+                <Text style={[styles.beginnerSector, { color: theme.subtext }]}>
+                  {themeItem.sectorName}
+                </Text>
+              </View>
+              <View style={styles.beginnerCueWrap}>
+                <Ionicons name="school-outline" size={18} color={accentColorHex} />
+                <Text style={[styles.beginnerCueText, { color: accentColorHex }]}>
+                  {isTraditionalChinese ? '從這裡開始' : 'Start here'}
+                </Text>
+              </View>
+            </View>
+            <WhyItMattersCard
+              block={buildDiscoverWhyItMattersBlock(themeItem, isTraditionalChinese)}
+              previewTextOverride={buildDiscoverPreviewText(themeItem, 'beginner', isTraditionalChinese)}
+              compactInCard
+              theme={theme}
+              accentColorHex={accentColorHex}
+              isTraditionalChinese={isTraditionalChinese}
+            />
+            <Text style={[styles.beginnerMeta, { color: theme.subtext }]}>
+              {isTraditionalChinese ? '較熟悉的股票：' : 'Recognizable stocks: '}
+              {themeItem.leaders.join(', ')}
+            </Text>
+          </Pressable>
+        ))}
       </ScrollView>
 
       <View
@@ -295,13 +788,16 @@ export default function DiscoverScreen({ navigation }: any) {
         ]}
       >
         <View style={styles.sectionHeaderCompact}>
-          <Text style={[styles.sectionTitle, { color: theme.text }]}>
-            {isTraditionalChinese ? '按分類探索' : 'Explore By Category'}
-          </Text>
+          <View style={styles.sectionTitleRow}>
+            <Text style={[styles.sectionTitle, { color: theme.text }]}>
+              {isTraditionalChinese ? '按分類探索' : 'Explore By Category'}
+            </Text>
+            <HelpIconButton onPress={() => setHelpKey('discoverCategories')} />
+          </View>
           <Text style={[styles.sectionSubtitle, { color: theme.subtext }]}>
             {isTraditionalChinese
-              ? '以穩定且適合新手的分類整理完整主題列表，而不是只按排名顯示。'
-              : 'Stable, beginner-friendly categories that organize the full theme list rather than ranking it.'}
+              ? '用較容易理解的大分類來整理主題，不只看排名。'
+              : 'Browse themes by broad category, not just by ranking.'}
           </Text>
         </View>
 
@@ -355,7 +851,7 @@ export default function DiscoverScreen({ navigation }: any) {
                           {themeItem.name}
                         </Text>
                         <Text style={[styles.categoryThemeMeta, { color: theme.subtext }]}>
-                          {themeItem.industryGroups.join(' · ')}
+                          {themeItem.industryGroups.slice(0, 2).join(' · ')}
                         </Text>
                       </View>
                       <Ionicons name="arrow-forward" size={16} color={theme.subtext} />
@@ -368,78 +864,12 @@ export default function DiscoverScreen({ navigation }: any) {
         })}
       </View>
 
-      <View style={styles.sectionHeader}>
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>
-          {isTraditionalChinese ? '最新走勢' : 'Trending Now'}
-        </Text>
-        <Text style={[styles.sectionSubtitle, { color: theme.subtext }]}>
-          {isTraditionalChinese
-            ? '近期升溫最快、波動較不尋常且短期動能較強的主題。'
-            : 'Themes with the strongest recent pickup, unusual movement, and short-term momentum.'}
-        </Text>
-      </View>
-
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.horizontalRow}
-      >
-        {dashboard.trendingNow.slice(0, 5).map((themeItem) => renderThemeCard(themeItem, 'trending'))}
-      </ScrollView>
-
-      <View
-        style={[
-          styles.sectionCard,
-          {
-            backgroundColor: theme.card,
-            borderColor: theme.border,
-          },
-        ]}
-      >
-        <View style={styles.sectionHeaderCompact}>
-          <Text style={[styles.sectionTitle, { color: theme.text }]}>
-            {isTraditionalChinese ? '新手精選' : 'Beginner Picks'}
-          </Text>
-          <Text style={[styles.sectionSubtitle, { color: theme.subtext }]}>
-            {isTraditionalChinese
-              ? '這些精選主題較廣泛、較容易理解，也較適合作為學習起點。'
-              : 'Curated themes that are broad, recognizable, and easier to use as learning starting points.'}
-          </Text>
-        </View>
-
-        {dashboard.beginnerPicks.map((themeItem) => (
-          <Pressable
-            key={`beginner-${themeItem.slug}`}
-            style={({ pressed }) => [
-              styles.beginnerCard,
-              {
-                backgroundColor: theme.background,
-                borderColor: theme.border,
-              },
-              pressed && styles.cardPressed,
-            ]}
-            onPress={() => openTheme(themeItem.name)}
-          >
-            <View style={styles.beginnerTopRow}>
-              <View>
-                <Text style={[styles.beginnerTitle, { color: theme.text }]}>{themeItem.name}</Text>
-                <Text style={[styles.beginnerSector, { color: theme.subtext }]}>
-                  {themeItem.sectorName}
-                </Text>
-              </View>
-              <Ionicons name="school-outline" size={20} color={accentColorHex} />
-            </View>
-
-            <Text style={[styles.beginnerExplanation, { color: theme.text }]}>
-              {themeItem.explanation}
-            </Text>
-            <Text style={[styles.beginnerMeta, { color: theme.subtext }]}>
-              {isTraditionalChinese ? '較熟悉的股票：' : 'Recognizable stocks: '}
-              {themeItem.leaders.join(', ')}
-            </Text>
-          </Pressable>
-        ))}
-      </View>
+      <HelpModal
+        visible={!!helpKey}
+        title={selectedHelpContent.title}
+        description={selectedHelpContent.lines}
+        onClose={() => setHelpKey(null)}
+      />
     </ScrollView>
   );
 }
@@ -449,7 +879,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   contentContainer: {
-    paddingHorizontal: 18,
+    paddingHorizontal: UI.screenPadding,
   },
   centerState: {
     flex: 1,
@@ -469,10 +899,10 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   retryButton: {
-    marginTop: 18,
+    marginTop: UI.sectionGap,
     paddingHorizontal: 18,
     paddingVertical: 12,
-    borderRadius: 14,
+    borderRadius: UI.cardRadiusSm,
   },
   retryButtonText: {
     color: '#ffffff',
@@ -481,8 +911,8 @@ const styles = StyleSheet.create({
   },
   heroCard: {
     borderWidth: 1,
-    borderRadius: 28,
-    padding: 22,
+    borderRadius: UI.heroRadius,
+    padding: UI.cardPaddingLg + 2,
     marginBottom: 24,
   },
   eyebrow: {
@@ -503,25 +933,30 @@ const styles = StyleSheet.create({
     lineHeight: 21,
   },
   sectionHeader: {
-    marginBottom: 12,
+    marginBottom: UI.sectionHeaderGap,
   },
   sectionHeaderCompact: {
-    marginBottom: 10,
+    marginBottom: UI.sectionHeaderCompactGap,
+  },
+  sectionTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   sectionTitle: {
-    fontSize: 22,
+    fontSize: UI.sectionTitleSize,
     fontWeight: '800',
   },
   sectionSubtitle: {
     marginTop: 4,
-    fontSize: 13,
-    lineHeight: 19,
+    fontSize: UI.sectionSubtitleSize,
+    lineHeight: UI.sectionSubtitleLineHeight,
   },
   sectionCard: {
-    borderRadius: 24,
+    borderRadius: UI.modalRadius,
     borderWidth: 1,
-    padding: 18,
-    marginBottom: 18,
+    padding: UI.cardPaddingMd,
+    marginBottom: UI.sectionGap,
   },
   horizontalRow: {
     gap: 12,
@@ -531,9 +966,9 @@ const styles = StyleSheet.create({
   },
   themeCard: {
     width: 250,
-    borderRadius: 22,
+    borderRadius: UI.cardRadiusLg,
     borderWidth: 1,
-    padding: 18,
+    padding: UI.cardPaddingMd,
   },
   themeCardTopRow: {
     flexDirection: 'row',
@@ -542,13 +977,13 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   themeTag: {
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    borderRadius: UI.chipRadius,
+    paddingHorizontal: UI.chipPaddingX,
+    paddingVertical: UI.chipPaddingY,
   },
   themeTagText: {
-    fontSize: 11,
-    fontWeight: '800',
+    fontSize: UI.chipTextSize,
+    fontWeight: UI.chipTextWeight,
     textTransform: 'uppercase',
     letterSpacing: 0.6,
   },
@@ -562,11 +997,21 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
   },
-  themeCardExplanation: {
-    marginTop: 12,
-    fontSize: 14,
-    lineHeight: 20,
-    fontWeight: '600',
+  badgeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 10,
+  },
+  metaBadge: {
+    borderRadius: UI.chipRadius,
+    borderWidth: 1,
+    paddingHorizontal: UI.chipPaddingX,
+    paddingVertical: 5,
+  },
+  metaBadgeText: {
+    fontSize: UI.chipTextSize,
+    fontWeight: UI.chipTextWeight,
   },
   themeCardIndustryGroups: {
     marginTop: 10,
@@ -589,9 +1034,9 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   categoryCard: {
-    borderRadius: 18,
+    borderRadius: UI.cardRadiusMd,
     borderWidth: 1,
-    padding: 16,
+    padding: UI.cardPaddingSm,
     marginBottom: 12,
   },
   categoryHeader: {
@@ -631,16 +1076,28 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
   beginnerCard: {
-    borderRadius: 20,
+    borderRadius: UI.cardRadiusLg,
     borderWidth: 1,
-    padding: 18,
+    padding: UI.cardPaddingMd,
     marginBottom: 12,
+  },
+  beginnerCardHorizontal: {
+    width: 300,
+    marginBottom: 0,
   },
   beginnerTopRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-start',
     gap: 12,
+  },
+  beginnerCueWrap: {
+    alignItems: 'center',
+    gap: 4,
+  },
+  beginnerCueText: {
+    fontSize: 11,
+    fontWeight: '800',
   },
   beginnerTitle: {
     fontSize: 18,
@@ -649,12 +1106,6 @@ const styles = StyleSheet.create({
   beginnerSector: {
     marginTop: 4,
     fontSize: 13,
-    fontWeight: '600',
-  },
-  beginnerExplanation: {
-    marginTop: 12,
-    fontSize: 14,
-    lineHeight: 21,
     fontWeight: '600',
   },
   beginnerMeta: {

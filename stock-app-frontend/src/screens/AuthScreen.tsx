@@ -10,6 +10,98 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../context/AuthContext';
 import { useAppSettings } from '../context/SettingsContext';
+import { API_BASE_URL } from '../config';
+
+type AuthUiMode = 'login' | 'signup';
+
+type AuthActionResult = {
+  error?: boolean;
+  code?: string;
+  status?: number;
+  message?: string;
+};
+
+function isValidEmail(value: string) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+}
+
+function getFriendlyAuthMessage(
+  mode: AuthUiMode,
+  errorCode: string | undefined,
+  errorStatus: number | undefined,
+  errorMessage: string | undefined,
+  isTraditionalChinese: boolean
+) {
+  const raw = `${errorCode || ''} ${errorMessage || ''}`.toLowerCase();
+  const normalizedCode = String(errorCode || '').toLowerCase();
+  const loginFallback = isTraditionalChinese
+    ? '暫時無法登入，請稍後再試。'
+    : 'Unable to log in right now. Please try again.';
+  const signupFallback = isTraditionalChinese
+    ? '暫時無法建立帳戶，請稍後再試。'
+    : 'Unable to create account right now. Please try again.';
+
+  if (
+    raw.includes('invalid login credentials') ||
+    raw.includes('invalid_credentials') ||
+    raw.includes('invalid login') ||
+    raw.includes('wrong password') ||
+    (mode === 'login' && (normalizedCode === '400' || errorStatus === 400))
+  ) {
+    return isTraditionalChinese ? '電郵或密碼不正確。' : 'Email or password is incorrect.';
+  }
+
+  if (raw.includes('email not confirmed') || raw.includes('email_not_confirmed')) {
+    return isTraditionalChinese ? '請先確認電郵後再登入。' : 'Please confirm your email before logging in.';
+  }
+
+  if (
+    raw.includes('already registered') ||
+    raw.includes('already exists') ||
+    raw.includes('email_exists') ||
+    raw.includes('user already registered') ||
+    raw.includes('email address is already registered') ||
+    raw.includes('a user with this email address has already been registered')
+  ) {
+    return isTraditionalChinese
+      ? '此電郵已註冊帳戶，請直接登入。'
+      : 'An account with this email already exists. Please log in instead.';
+  }
+
+  if (
+    raw.includes('unable to validate email address') ||
+    raw.includes('invalid email') ||
+    raw.includes('email address is invalid')
+  ) {
+    return isTraditionalChinese ? '請輸入有效的電郵地址。' : 'Please enter a valid email address.';
+  }
+
+  if (
+    raw.includes('password should be at least') ||
+    raw.includes('password must be at least') ||
+    raw.includes('password must contain') ||
+    raw.includes('weak password') ||
+    raw.includes('password is too short') ||
+    (mode === 'signup' && raw.includes('password'))
+  ) {
+    return isTraditionalChinese ? '密碼至少需要 6 個字元。' : 'Password must be at least 6 characters.';
+  }
+
+  if (
+    raw.includes('network') ||
+    raw.includes('fetch') ||
+    raw.includes('failed to fetch') ||
+    raw.includes('timeout')
+  ) {
+    return mode === 'login' ? loginFallback : signupFallback;
+  }
+
+  return mode === 'login'
+    ? isTraditionalChinese
+      ? '電郵或密碼不正確。'
+      : 'Email or password is incorrect.'
+    : signupFallback;
+}
 
 export default function AuthScreen() {
   const { signIn, signUp } = useAuth();
@@ -22,28 +114,114 @@ export default function AuthScreen() {
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
+  function getValidationMessage(nextMode: AuthUiMode, nextEmail: string, nextPassword: string) {
+    if (!nextEmail) {
+      return isTraditionalChinese ? '請輸入電郵。' : 'Please enter your email.';
+    }
+
+    if (!isValidEmail(nextEmail)) {
+      return isTraditionalChinese ? '請輸入有效的電郵地址。' : 'Please enter a valid email address.';
+    }
+
+    if (!nextPassword) {
+      return isTraditionalChinese ? '請輸入密碼。' : 'Please enter your password.';
+    }
+
+    if (nextMode === 'signup' && nextPassword.length < 6) {
+      return isTraditionalChinese ? '密碼至少需要 6 個字元。' : 'Password must be at least 6 characters.';
+    }
+
+    return null;
+  }
+
+  function getAuthFallback(nextMode: AuthUiMode) {
+    return getFriendlyAuthMessage(nextMode, undefined, undefined, undefined, isTraditionalChinese);
+  }
+
+  function sanitizeAuthUiMessage(nextMode: AuthUiMode, nextMessage: string) {
+    const lower = nextMessage.toLowerCase();
+    const looksTechnical =
+      lower.includes('authapierror') ||
+      lower.includes('[object object]') ||
+      lower.includes('signinerror') ||
+      lower.includes('signup error') ||
+      lower.includes('supabase') ||
+      lower.includes('stack trace') ||
+      lower.includes(' at ') ||
+      lower.includes('error:') ||
+      lower.includes('error ') ||
+      lower.includes('exception');
+
+    return looksTechnical ? getAuthFallback(nextMode) : nextMessage;
+  }
+
+  function showAuthMessage(nextMessage: string, nextMode: AuthUiMode = mode) {
+    setMessage(sanitizeAuthUiMessage(nextMode, nextMessage));
+  }
+
+  async function checkEmailExists(nextEmail: string) {
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}/api/auth/check-email?email=${encodeURIComponent(nextEmail)}`
+      );
+
+      if (!response.ok) {
+        return false;
+      }
+
+      const payload = await response.json();
+      return payload?.exists === true;
+    } catch (_error) {
+      return false;
+    }
+  }
+
   async function handleSubmit() {
+    const trimmedEmail = email.trim();
+    const validationMessage = getValidationMessage(mode, trimmedEmail, password);
+
+    setMessage(null);
+
+    if (validationMessage) {
+      showAuthMessage(validationMessage);
+      return;
+    }
+
     try {
       setLoading(true);
-      setMessage(null);
+
+      if (mode === 'signup') {
+        const emailExists = await checkEmailExists(trimmedEmail);
+
+        if (emailExists) {
+          showAuthMessage(
+            getFriendlyAuthMessage(mode, 'email_exists', undefined, undefined, isTraditionalChinese)
+          );
+          return;
+        }
+      }
 
       const result =
         mode === 'login'
-          ? await signIn(email.trim(), password)
-          : await signUp(email.trim(), password);
+          ? await signIn(trimmedEmail, password)
+          : await signUp(trimmedEmail, password);
 
       if (result.error) {
-        setMessage(result.error);
+        showAuthMessage(
+          getFriendlyAuthMessage(mode, result.code, result.status, result.message, isTraditionalChinese)
+        );
         return;
       }
 
       if (mode === 'signup') {
-        setMessage(
+        showAuthMessage(
           isTraditionalChinese
             ? '帳戶已建立。如需要確認，請檢查你的電郵。'
             : 'Account created. Check your email if confirmation is required.'
         );
       }
+    } catch (_error) {
+      showAuthMessage(getAuthFallback(mode));
     } finally {
       setLoading(false);
     }
@@ -89,7 +267,12 @@ export default function AuthScreen() {
           autoCapitalize="none"
           keyboardType="email-address"
           value={email}
-          onChangeText={setEmail}
+          onChangeText={(value) => {
+            setEmail(value);
+            if (message) {
+              setMessage(null);
+            }
+          }}
         />
 
         <TextInput
@@ -105,7 +288,12 @@ export default function AuthScreen() {
           placeholderTextColor={theme.subtext}
           secureTextEntry
           value={password}
-          onChangeText={setPassword}
+          onChangeText={(value) => {
+            setPassword(value);
+            if (message) {
+              setMessage(null);
+            }
+          }}
         />
 
         <Pressable
@@ -128,7 +316,10 @@ export default function AuthScreen() {
 
         <Pressable
           style={styles.secondaryButton}
-          onPress={() => setMode(mode === 'login' ? 'signup' : 'login')}
+          onPress={() => {
+            setMode(mode === 'login' ? 'signup' : 'login');
+            setMessage(null);
+          }}
         >
           <Text style={[styles.secondaryButtonText, { color: accentColorHex }]}>
             {mode === 'login'

@@ -10,9 +10,10 @@ import {
   FlatList,
   StyleSheet,
   Pressable,
-  ActivityIndicator,
   KeyboardAvoidingView,
+  ActivityIndicator,
   Keyboard,
+  Dimensions,
   Platform,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -243,6 +244,10 @@ function isSameChatRequestContext(a: ChatRequestContext, b: ChatRequestContext) 
   );
 }
 
+function sanitizeDisplayedChatText(text: string) {
+  return text.replace(/#+/g, '').replace(/\n{3,}/g, '\n\n').trim();
+}
+
 export default function ChatScreen({ route, navigation }: any) {
   const routeStock = route?.params?.stockTicker || null;
   const routeTheme = route?.params?.theme || null;
@@ -255,9 +260,8 @@ export default function ChatScreen({ route, navigation }: any) {
   const insets = useSafeAreaInsets();
   const listRef = useRef<FlatList<Message>>(null);
   const inputRef = useRef<TextInput>(null);
-  const floatingTabBarBottomOffset = Math.max(insets.bottom, 10);
-  const floatingTabBarHeight = 70;
-  const composerBottomClearance = floatingTabBarBottomOffset + floatingTabBarHeight;
+  const composerBottomClearance = Math.max(insets.bottom, 8);
+  const initialWindowHeightRef = useRef(Dimensions.get('window').height);
 
   const activeContext = useMemo<ChatRequestContext>(
     () => ({
@@ -291,12 +295,24 @@ export default function ChatScreen({ route, navigation }: any) {
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [isHeaderCollapsed, setIsHeaderCollapsed] = useState(false);
-  const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const [composerHeight, setComposerHeight] = useState(76);
+  const [windowHeight, setWindowHeight] = useState(initialWindowHeightRef.current);
   const [lastContext, setLastContext] = useState<ChatMemoryState>({
     stock: null,
     theme: null,
     sector: null,
   });
+  const hasConversation = messages.length > 0;
+  const showCompactHeader = hasConversation || isHeaderCollapsed;
+  const isKeyboardVisible = keyboardHeight > 0;
+  const resizedBySystem = Math.max(0, initialWindowHeightRef.current - windowHeight);
+  const composerBottomOffset =
+    isKeyboardVisible
+      ? Platform.OS === 'ios'
+        ? Math.max(8, keyboardHeight - insets.bottom)
+        : Math.max(8, keyboardHeight - resizedBySystem)
+      : composerBottomClearance;
 
   useEffect(() => {
     if (!routeStock && !routeTheme && !routeSector && !routeSourceScreen) {
@@ -336,20 +352,50 @@ export default function ChatScreen({ route, navigation }: any) {
   }, [routePrefill]);
 
   useEffect(() => {
-    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
-    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const screenHeight = Dimensions.get('screen').height;
+    const updateKeyboard = (nextHeight: number) => {
+      const normalizedHeight = Math.max(0, nextHeight);
+      setKeyboardHeight(normalizedHeight);
+    };
 
-    const showSubscription = Keyboard.addListener(showEvent, () => {
-      setIsKeyboardVisible(true);
-    });
+    const onShow = (event: any) => {
+      updateKeyboard(event?.endCoordinates?.height ?? 0);
+    };
 
-    const hideSubscription = Keyboard.addListener(hideEvent, () => {
-      setIsKeyboardVisible(false);
+    const onHide = () => {
+      updateKeyboard(0);
+    };
+
+    const onChangeFrame = (event: any) => {
+      const screenY = event?.endCoordinates?.screenY;
+      if (typeof screenY !== 'number') {
+        return;
+      }
+
+      updateKeyboard(screenHeight - screenY);
+    };
+
+    const subscriptions = [
+      Keyboard.addListener('keyboardWillShow', onShow),
+      Keyboard.addListener('keyboardDidShow', onShow),
+      Keyboard.addListener('keyboardWillHide', onHide),
+      Keyboard.addListener('keyboardDidHide', onHide),
+      Keyboard.addListener('keyboardWillChangeFrame', onChangeFrame),
+      Keyboard.addListener('keyboardDidChangeFrame', onChangeFrame),
+    ];
+
+    return () => {
+      subscriptions.forEach((subscription) => subscription.remove());
+    };
+  }, []);
+
+  useEffect(() => {
+    const subscription = Dimensions.addEventListener('change', ({ window }) => {
+      setWindowHeight(window.height);
     });
 
     return () => {
-      showSubscription.remove();
-      hideSubscription.remove();
+      subscription.remove();
     };
   }, []);
 
@@ -418,7 +464,7 @@ export default function ChatScreen({ route, navigation }: any) {
       const reply: Message = {
         id: `${Date.now()}-assistant`,
         role: 'assistant',
-        text: res.data.text,
+        text: sanitizeDisplayedChatText(res.data.text || ''),
         followUpSuggestions: buildFollowUpList(
           res.data.followUpSuggestions,
           activeContext,
@@ -522,17 +568,19 @@ export default function ChatScreen({ route, navigation }: any) {
               styles.headerShell,
               {
                 backgroundColor: theme.background,
-                borderBottomColor: theme.border,
+                borderBottomColor: hasConversation ? 'transparent' : theme.border,
+                paddingTop: hasConversation ? 4 : 8,
+                paddingBottom: hasConversation ? 6 : 12,
               },
             ]}
           >
             <View
               style={[
-                styles.heroCard,
+                showCompactHeader ? styles.compactHeaderCard : styles.heroCard,
                 {
                   backgroundColor: theme.card,
                   borderColor: theme.border,
-                  padding: isHeaderCollapsed ? 12 : 18,
+                  padding: showCompactHeader ? 12 : 18,
                 },
               ]}
             >
@@ -546,41 +594,47 @@ export default function ChatScreen({ route, navigation }: any) {
                       styles.headerTitle,
                       {
                         color: theme.text,
-                        marginTop: isHeaderCollapsed ? 4 : 8,
-                        fontSize: isHeaderCollapsed ? 18 : 26,
-                        lineHeight: isHeaderCollapsed ? 24 : 32,
+                        marginTop: showCompactHeader ? 4 : 8,
+                        fontSize: showCompactHeader ? 18 : 26,
+                        lineHeight: showCompactHeader ? 24 : 32,
                       },
                     ]}
                   >
-                    {isTraditionalChinese
+                    {showCompactHeader
+                      ? isTraditionalChinese
+                        ? '對話中'
+                        : 'In conversation'
+                      : isTraditionalChinese
                       ? '詢問股票、主題和市場問題'
                       : 'Ask about stocks, themes, and markets'}
                   </Text>
                 </View>
 
-                <Pressable
-                  style={[
-                    styles.collapseButton,
-                    {
-                      backgroundColor: theme.background,
-                      borderColor: theme.border,
-                    },
-                  ]}
-                  onPress={() => setIsHeaderCollapsed((current) => !current)}
-                >
-                  <Text style={[styles.collapseButtonText, { color: theme.text }]}>
-                    {isHeaderCollapsed
-                      ? isTraditionalChinese
-                        ? '展開'
-                        : 'Expand'
-                      : isTraditionalChinese
-                      ? '收起'
-                      : 'Collapse'}
-                  </Text>
-                </Pressable>
+                {hasConversation ? null : (
+                  <Pressable
+                    style={[
+                      styles.collapseButton,
+                      {
+                        backgroundColor: theme.background,
+                        borderColor: theme.border,
+                      },
+                    ]}
+                    onPress={() => setIsHeaderCollapsed((current) => !current)}
+                  >
+                    <Text style={[styles.collapseButtonText, { color: theme.text }]}>
+                      {isHeaderCollapsed
+                        ? isTraditionalChinese
+                          ? '展開'
+                          : 'Expand'
+                        : isTraditionalChinese
+                        ? '收起'
+                        : 'Collapse'}
+                    </Text>
+                  </Pressable>
+                )}
               </View>
 
-              {isHeaderCollapsed ? null : (
+              {showCompactHeader ? null : (
                 <Text style={[styles.headerSubtitle, { color: theme.subtext }]}>
                   {isTraditionalChinese
                     ? '用簡單方式幫助新手理解他們在應用程式中看到的內容。'
@@ -594,7 +648,7 @@ export default function ChatScreen({ route, navigation }: any) {
                   {
                     backgroundColor: theme.background,
                     borderColor: theme.border,
-                    marginTop: isHeaderCollapsed ? 10 : 14,
+                    marginTop: showCompactHeader ? 8 : 14,
                   },
                 ]}
               >
@@ -651,7 +705,7 @@ export default function ChatScreen({ route, navigation }: any) {
             contentContainerStyle={[
               styles.listContent,
               {
-                paddingBottom: (isKeyboardVisible ? 16 : composerBottomClearance) + 8,
+                paddingBottom: (keyboardHeight > 0 ? 12 : composerBottomClearance) + 6,
                 flexGrow: messages.length ? 0 : 1,
               },
             ]}
@@ -675,9 +729,9 @@ export default function ChatScreen({ route, navigation }: any) {
                 </Text>
 
                 <View style={styles.promptWrap}>
-                  {starterPrompts.map((prompt) => (
+                  {starterPrompts.map((prompt, index) => (
                     <Pressable
-                      key={prompt}
+                      key={`${index}-${prompt}`}
                       style={[
                         styles.promptChip,
                         {
@@ -720,7 +774,10 @@ export default function ChatScreen({ route, navigation }: any) {
                   <Text
                     style={[
                       styles.messageText,
-                      { color: item.role === 'user' ? '#ffffff' : theme.text },
+                      {
+                        color: item.role === 'user' ? '#ffffff' : theme.text,
+                        lineHeight: item.role === 'assistant' ? 24 : 23,
+                      },
                     ]}
                   >
                     {item.text}
@@ -826,11 +883,11 @@ export default function ChatScreen({ route, navigation }: any) {
               styles.inputRow,
               {
                 backgroundColor: theme.card,
-                marginBottom: isKeyboardVisible ? 8 : composerBottomClearance,
-                marginHorizontal: 12,
-                marginTop: 8,
-                paddingBottom: 8,
-                borderRadius: 20,
+                marginBottom: keyboardHeight > 0 ? 8 : composerBottomClearance,
+                marginHorizontal: 10,
+                marginTop: 4,
+                paddingBottom: 6,
+                borderRadius: 18,
               },
             ]}
           >
@@ -881,6 +938,11 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderRadius: 22,
     padding: 18,
+  },
+  compactHeaderCard: {
+    borderWidth: 1,
+    borderRadius: 18,
+    padding: 12,
   },
   heroTopRow: {
     flexDirection: 'row',
@@ -963,7 +1025,8 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   listContent: {
-    padding: 16,
+    paddingHorizontal: 12,
+    paddingTop: 10,
   },
   emptyStateCard: {
     borderWidth: 1,
@@ -1003,16 +1066,17 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   messageBlock: {
-    marginBottom: 4,
+    marginBottom: 2,
   },
   messageContainer: {
-    padding: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
     borderRadius: 16,
-    marginBottom: 10,
+    marginBottom: 8,
   },
   userMsg: {
     alignSelf: 'flex-end',
-    maxWidth: '85%',
+    maxWidth: '88%',
   },
   assistantMsg: {
     alignSelf: 'stretch',
@@ -1082,24 +1146,24 @@ const styles = StyleSheet.create({
   },
   inputRow: {
     flexDirection: 'row',
-    paddingHorizontal: 12,
-    paddingTop: 8,
+    paddingHorizontal: 10,
+    paddingTop: 6,
     alignItems: 'flex-end',
   },
   input: {
     flex: 1,
-    minHeight: 48,
-    maxHeight: 120,
+    minHeight: 44,
+    maxHeight: 108,
     borderWidth: 1,
     borderRadius: 16,
     paddingHorizontal: 14,
-    paddingVertical: 11,
+    paddingVertical: 9,
     marginRight: 8,
     fontSize: 15,
   },
   sendButton: {
     paddingHorizontal: 16,
-    paddingVertical: 13,
+    paddingVertical: 11,
     borderRadius: 16,
   },
   sendButtonText: {

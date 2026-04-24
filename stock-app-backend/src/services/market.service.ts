@@ -3,6 +3,7 @@ import { fetchQuotesLimited } from '../lib/api/fetchQuotesLimited';
 import { fetchQuoteSafe } from '../lib/api/fetchQuoteSafe';
 import {
   getCachedHomeOverview,
+  getCachedHomeSummary,
   getCachedSectorRankings,
   getCachedThemeRankings,
   HOME_OVERVIEW_TTL_MS,
@@ -21,6 +22,7 @@ import {
   SECTOR_DEFINITIONS,
   THEME_DEFINITIONS,
 } from '../lib/rankings/staticMarketStructure';
+import { buildDisplayNewsHeadlines, DisplayNewsHeadline } from '../lib/i18n/news-headlines';
 
 type IndexMovement = {
   name: string;
@@ -51,7 +53,14 @@ export interface MarketOverview {
   indexMovements: IndexMovement[];
   sectorRankings: SectorRanking[];
   topThemes: ThemeRanking[];
-  newsHeadlines: NewsHeadline[];
+  newsHeadlines: DisplayNewsHeadline[];
+  partial: boolean;
+  updatedAt: string;
+}
+
+export interface MarketSummary {
+  marketPulse: string;
+  indexMovements: IndexMovement[];
   partial: boolean;
   updatedAt: string;
 }
@@ -157,6 +166,24 @@ async function fetchCriticalIndexMovements() {
   };
 }
 
+export async function getMarketSummary(): Promise<MarketSummary> {
+  return getCachedHomeSummary(async () => {
+    const indexSnapshot = await fetchCriticalIndexMovements();
+
+    return {
+      marketPulse: deriveMarketPulse(indexSnapshot.items),
+      indexMovements: indexSnapshot.items,
+      partial: indexSnapshot.partial,
+      updatedAt: new Date().toISOString(),
+    };
+  });
+}
+
+export async function getHomeNewsHeadlines(language?: string | null) {
+  const headlines = await fetchCachedHomeNews();
+  return buildDisplayNewsHeadlines(headlines, language);
+}
+
 export async function getTopSectorRankings(): Promise<RankingSnapshot<SectorRanking>> {
   return getCachedSectorRankings(async () => {
     const failedSymbols = new Set<string>();
@@ -227,8 +254,8 @@ export function getDiscoverCategoryOrder() {
 
 export async function getMarketOverview(): Promise<MarketOverview> {
   return getCachedHomeOverview(async () => {
-    const [indexSnapshot, sectorSnapshot, themeSnapshot, newsHeadlines] = await Promise.all([
-      fetchCriticalIndexMovements(),
+    const [summary, sectorSnapshot, themeSnapshot, newsHeadlines] = await Promise.all([
+      getMarketSummary(),
       getTopSectorRankings(),
       getThemeRankingSnapshot(),
       fetchCachedHomeNews(),
@@ -236,10 +263,9 @@ export async function getMarketOverview(): Promise<MarketOverview> {
 
     const sectorRankings = sectorSnapshot.items.slice(0, 5);
     const topThemes = themeSnapshot.items.slice(0, 5);
-    const marketPulse = deriveMarketPulse(indexSnapshot.items);
 
     return {
-      marketPulse,
+      marketPulse: summary.marketPulse,
       hotSectors: sectorRankings.map((sector) => sector.name),
       featuredStocks: topThemes
         .flatMap((theme) =>
@@ -249,11 +275,11 @@ export async function getMarketOverview(): Promise<MarketOverview> {
           }))
         )
         .slice(0, 3),
-      indexMovements: indexSnapshot.items,
+      indexMovements: summary.indexMovements,
       sectorRankings,
       topThemes,
       newsHeadlines,
-      partial: indexSnapshot.partial || sectorSnapshot.partial || themeSnapshot.partial,
+      partial: summary.partial || sectorSnapshot.partial || themeSnapshot.partial,
       updatedAt: new Date().toISOString(),
     };
   });

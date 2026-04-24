@@ -3,6 +3,7 @@ import {
   buildCuratedStockCatalog,
   getCachedTickerNameMap,
 } from '../lib/rankings/curatedStockCatalog';
+import { sanitizeCompanyName } from '../lib/company-name';
 import {
   buildSectorExplanationLocalized,
   buildThemeExplanationLocalized,
@@ -16,6 +17,8 @@ export type SearchStockResult = {
   sectorName: string;
   themeNames: string[];
   industryGroups: string[];
+  isCurated?: boolean;
+  limitedData?: boolean;
 };
 
 export type SearchThemeResult = {
@@ -42,6 +45,12 @@ export type SearchResponse = {
   sectors: SearchSectorResult[];
 };
 
+type ScoredSearchStockResult = SearchStockResult & { score: number };
+
+function normalizeTicker(value: string) {
+  return String(value || '').trim().toUpperCase();
+}
+
 function normalize(value: string) {
   return value
     .toLowerCase()
@@ -66,6 +75,67 @@ function scoreText(query: string, value: string) {
   return 0;
 }
 
+function looksLikeTicker(query: string) {
+  const normalized = normalizeTicker(query);
+  return /^[A-Z][A-Z0-9.-]{0,9}$/.test(normalized);
+}
+
+function isBetterStockResult(
+  candidate: ScoredSearchStockResult,
+  current?: ScoredSearchStockResult
+) {
+  if (!current) {
+    return true;
+  }
+
+  if (candidate.isCurated && !current.isCurated) {
+    return true;
+  }
+
+  if (candidate.isCurated !== current.isCurated) {
+    return false;
+  }
+
+  if (!candidate.limitedData && current.limitedData) {
+    return true;
+  }
+
+  if (candidate.limitedData !== current.limitedData) {
+    return false;
+  }
+
+  const candidateRichness =
+    (candidate.themeNames?.length || 0) + (candidate.industryGroups?.length || 0);
+  const currentRichness =
+    (current.themeNames?.length || 0) + (current.industryGroups?.length || 0);
+
+  if (candidateRichness !== currentRichness) {
+    return candidateRichness > currentRichness;
+  }
+
+  return candidate.score > current.score;
+}
+
+function dedupeStockResults<T extends ScoredSearchStockResult>(items: T[]) {
+  const byTicker = new Map<string, T>();
+
+  items.forEach((item) => {
+    const ticker = normalizeTicker(item.ticker);
+    if (!ticker) {
+      return;
+    }
+
+    const normalizedItem = { ...item, ticker } as T;
+    const existing = byTicker.get(ticker);
+
+    if (isBetterStockResult(normalizedItem, existing)) {
+      byTicker.set(ticker, normalizedItem);
+    }
+  });
+
+  return Array.from(byTicker.values());
+}
+
 async function getCachedStockNames() {
   return getCachedTickerNameMap();
 }
@@ -76,28 +146,43 @@ async function buildFallbackStockResults(
   stockCatalog: ReturnType<typeof buildCuratedStockCatalog>,
   limit: number
 ) {
+  if (!looksLikeTicker(query)) {
+    return [];
+  }
+
+  const requestedTicker = normalizeTicker(query);
   const providerResults = await searchStocks(query);
   const catalogByTicker = new Map(stockCatalog.map((item) => [item.ticker, item]));
 
-  return (providerResults || [])
+  const results = (providerResults || [])
     .filter((item: any) => item?.ticker)
     .map((item: any) => {
-      const ticker = String(item.ticker).toUpperCase();
+      const ticker = normalizeTicker(item.ticker);
       const local = catalogByTicker.get(ticker);
 
       return {
         type: 'stock' as const,
         ticker,
-        name: item.name || ticker,
-        sectorName: local?.sectorNames?.[0] || 'Unknown',
+        name: sanitizeCompanyName(item.name, ticker) || ticker,
+        sectorName: local?.sectorNames?.[0] || '',
         themeNames: local?.themeNames || [],
         industryGroups: local?.industryGroups || [],
+        isCurated: Boolean(local),
+        limitedData: !local,
         score:
           scoreText(query, ticker) * 8 +
-          scoreText(query, item.name || '') * 6,
+          scoreText(query, sanitizeCompanyName(item.name, ticker) || '') * 6,
       };
     })
-    .filter((item) => item.score > 0 && !existingTickers.has(item.ticker))
+    .filter(
+      (item) =>
+        item.score > 0 &&
+        item.ticker === requestedTicker &&
+        !existingTickers.has(item.ticker)
+    )
+    .sort((a, b) => b.score - a.score);
+
+  return dedupeStockResults(results)
     .sort((a, b) => b.score - a.score)
     .slice(0, limit);
 }
@@ -175,7 +260,7 @@ export async function searchCatalog(query: string, language: string = 'English')
     .map(({ score, ...item }) => item);
 
   const curatedStocks = stockCatalog.map((stock) => {
-    const stockName = namesByTicker.get(stock.ticker) || stock.ticker;
+    const stockName = sanitizeCompanyName(namesByTicker.get(stock.ticker), stock.ticker) || stock.ticker;
     const score =
       scoreText(trimmedQuery, stock.ticker) * 6 +
       scoreText(trimmedQuery, stockName) * 4 +
@@ -190,6 +275,8 @@ export async function searchCatalog(query: string, language: string = 'English')
       sectorName: stock.sectorNames[0] || 'Unknown',
       themeNames: stock.themeNames,
       industryGroups: stock.industryGroups,
+      isCurated: true,
+      limitedData: false,
       score,
     };
   });
@@ -197,10 +284,11 @@ export async function searchCatalog(query: string, language: string = 'English')
   const stockMap = new Map<string, (typeof curatedStocks)[number]>();
 
   curatedStocks.forEach((item) => {
-    const existing = stockMap.get(item.ticker);
+    const ticker = normalizeTicker(item.ticker);
+    const existing = stockMap.get(ticker);
 
-    if (!existing || item.score > existing.score) {
-      stockMap.set(item.ticker, item);
+    if (isBetterStockResult(item, existing)) {
+      stockMap.set(ticker, { ...item, ticker });
     }
   });
 
@@ -219,7 +307,7 @@ export async function searchCatalog(query: string, language: string = 'English')
           5 - stocks.length
         );
 
-  const mergedStocks = [...stocks, ...fallbackStocks]
+  const mergedStocks = dedupeStockResults([...stocks, ...fallbackStocks])
     .sort((a, b) => b.score - a.score)
     .slice(0, 5)
     .map(({ score, ...item }) => item);

@@ -10,9 +10,12 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import axios from 'axios';
+import HelpModal from '../components/HelpModal';
+import WhyItMattersCard, { WhyItMattersBlock } from '../components/WhyItMattersCard';
 import { useAppSettings } from '../context/SettingsContext';
 import { useFocusEffect } from '@react-navigation/native';
 import { useChatContext } from '../context/ChatContext';
+import { getHelpContent, HelpContentKey } from '../lib/helpContent';
 
 type SectorTheme = {
   name: string;
@@ -29,6 +32,7 @@ type SectorDetailResponse = {
   industryGroups: string[];
   themes: SectorTheme[];
   stocks: string[];
+  whyItMattersBlock?: WhyItMattersBlock;
 };
 
 export default function SectorDetailScreen({ route, navigation }: any) {
@@ -38,6 +42,8 @@ export default function SectorDetailScreen({ route, navigation }: any) {
   const { setChatContext } = useChatContext();
   const [data, setData] = useState<SectorDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [helpKey, setHelpKey] = useState<HelpContentKey | null>(null);
+  const selectedHelpContent = getHelpContent(helpKey, language);
 
   useEffect(() => {
     async function fetchSectorData() {
@@ -59,7 +65,7 @@ export default function SectorDetailScreen({ route, navigation }: any) {
     }
 
     fetchSectorData();
-  }, [sector]);
+  }, [sector, language]);
 
   useFocusEffect(
     useCallback(() => {
@@ -150,9 +156,9 @@ export default function SectorDetailScreen({ route, navigation }: any) {
           {[
             isTraditionalChinese ? '這個板塊為什麼偏強或偏弱？' : 'Why is this sector strong or weak?',
             isTraditionalChinese ? '這個板塊由什麼因素帶動？' : 'What drives this sector?',
-          ].map((question) => (
+          ].map((question, index) => (
             <Pressable
-              key={question}
+              key={`${index}-${question}`}
               style={[
                 styles.askPromptChip,
                 { backgroundColor: insetCardColor, borderColor: theme.border },
@@ -166,6 +172,14 @@ export default function SectorDetailScreen({ route, navigation }: any) {
           ))}
         </View>
       </View>
+
+      <WhyItMattersCard
+        block={data?.whyItMattersBlock}
+        theme={theme}
+        accentColorHex={accentColorHex}
+        isTraditionalChinese={isTraditionalChinese}
+        onPressHelp={() => setHelpKey('whyItMatters')}
+      />
 
       <View
         style={[
@@ -231,6 +245,13 @@ export default function SectorDetailScreen({ route, navigation }: any) {
           </Text>
         )}
       </View>
+
+      <HelpModal
+        visible={!!helpKey}
+        title={selectedHelpContent.title}
+        description={selectedHelpContent.lines}
+        onClose={() => setHelpKey(null)}
+      />
     </ScrollView>
   );
 }

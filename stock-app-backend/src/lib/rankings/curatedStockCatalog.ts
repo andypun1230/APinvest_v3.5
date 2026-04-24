@@ -1,5 +1,6 @@
 import { CURATED_SECTORS } from '../../data/discover-taxonomy';
 import { getCachedSearchCatalog } from '../api/marketOverviewCache';
+import { sanitizeCompanyName } from '../company-name';
 
 export type CuratedStockCatalogEntry = {
   ticker: string;
@@ -54,7 +55,10 @@ async function loadTickerNamesFromSupabase(tickers: string[]) {
     }
 
     return new Map(
-      ((data || []) as StockNameRow[]).map((row) => [row.ticker, row.name || row.ticker])
+      ((data || []) as StockNameRow[]).map((row) => [
+        row.ticker,
+        sanitizeCompanyName(row.name, row.ticker) || row.ticker,
+      ])
     );
   } catch (error) {
     // Search and Discover should keep working even when database naming data

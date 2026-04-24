@@ -6,6 +6,7 @@ import {
   buildCuratedStockCatalog,
   getCachedTickerNameMap,
 } from '../../../lib/rankings/curatedStockCatalog';
+import { sanitizeCompanyName } from '../../../lib/company-name';
 
 type WatchlistRow = {
   id: string;
@@ -14,6 +15,8 @@ type WatchlistRow = {
   bookmark_color: string | null;
   created_at: string;
   sort_order?: number | null;
+  tags?: string[] | null;
+  note?: string | null;
 };
 
 export async function GET(request: Request) {
@@ -36,6 +39,8 @@ export async function GET(request: Request) {
       ...row,
       ticker: row.ticker.toUpperCase(),
       bookmark_color: row.bookmark_color || 'blue',
+      tags: Array.isArray(row.tags) ? row.tags.filter(Boolean) : [],
+      note: typeof row.note === 'string' && row.note.trim() ? row.note.trim() : null,
     }));
 
     const curatedCatalog = buildCuratedStockCatalog();
@@ -50,9 +55,10 @@ export async function GET(request: Request) {
 
         return {
           ...row,
-          company_name: nameMap.get(row.ticker) || row.ticker,
+          company_name: sanitizeCompanyName(nameMap.get(row.ticker), row.ticker) || row.ticker,
           tag: metadata?.themeNames?.[0] || metadata?.industryGroups?.[0] || null,
           sector_name: metadata?.sectorNames?.[0] || null,
+          tags: row.tags,
         };
       })
     );
@@ -66,13 +72,15 @@ export async function POST(request: Request) {
   try {
     const user = await getUserFromAuthHeader(request);
     const body = await request.json();
-    const { ticker, bookmarkColor = 'blue' } = body;
+    const { ticker, bookmarkColor = 'blue', tags = [], note } = body;
 
     if (!ticker) {
       return NextResponse.json({ error: 'Missing ticker' }, { status: 400 });
     }
 
     const normalizedTicker = String(ticker).toUpperCase().trim();
+    const normalizedNote =
+      typeof note === 'string' && note.trim() ? note.trim().slice(0, 220) : null;
 
     const searchResults = await searchStocks(normalizedTicker);
     const exactMatch = (searchResults || []).find(
@@ -98,7 +106,11 @@ export async function POST(request: Request) {
     if (existing) {
       const { data: updated, error: updateError } = await supabaseAdmin
         .from('watchlist_items')
-        .update({ bookmark_color: bookmarkColor })
+        .update({
+          bookmark_color: bookmarkColor,
+          tags: Array.isArray(tags) ? tags.filter(Boolean) : [],
+          note: normalizedNote,
+        })
         .eq('user_id', user.id)
         .eq('ticker', normalizedTicker)
         .select()
@@ -130,6 +142,8 @@ export async function POST(request: Request) {
         ticker: normalizedTicker,
         bookmark_color: bookmarkColor,
         sort_order: nextSortOrder,
+        tags: Array.isArray(tags) ? tags.filter(Boolean) : [],
+        note: normalizedNote,
       })
       .select()
       .single();

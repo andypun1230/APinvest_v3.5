@@ -1,5 +1,8 @@
 import { CURATED_SECTORS } from '../data/discover-taxonomy';
-import { getCachedStockSummary } from '../lib/api/marketOverviewCache';
+import {
+  getCachedBasicStockSummary,
+  getCachedStockSummary,
+} from '../lib/api/marketOverviewCache';
 import {
   DETAIL_NEWS_TIMEOUT_MS,
   DETAIL_PERFORMANCE_TIMEOUT_MS,
@@ -9,16 +12,25 @@ import {
   QUOTE_PRIMARY_TIMEOUT_MS,
 } from '../lib/api/quoteProviderConfig';
 import { fetchQuoteSnapshot } from '../lib/api/quoteSnapshot';
+import { sanitizeAiText } from '../lib/ai/sanitize-ai-text';
+import { buildStockWhyItMatters, WhyItMattersBlock } from '../lib/explanations/why-it-matters';
 import { finnhubRequest } from '../lib/finnhub';
 import openai from '../lib/openai';
 import { fetchYahooChart } from '../lib/providers/yahoo';
 import { getCachedSnapshot, upsertCachedSnapshot } from '../lib/cache';
+import { sanitizeCompanyName } from '../lib/company-name';
+import {
+  buildCompanyDescription,
+  buildQuickTakeaway,
+} from '../lib/explanations/detail-copy';
 import { AppLanguage, getAiLanguageInstruction, isTraditionalChinese, normalizeAppLanguage } from '../lib/i18n/app-language';
+import { buildDisplayNewsHeadlines, DisplayNewsHeadline } from '../lib/i18n/news-headlines';
 import { explainStockPrompt, whyMovedPrompt } from '../prompts';
 
 export interface StockSummary {
   ticker: string;
   name: string;
+  logoUrl?: string;
   price: number;
   changePercent: number;
   dailyChangePercent: number;
@@ -26,29 +38,53 @@ export interface StockSummary {
   yearlyChangePercent: number | null;
   sector: string;
   industry: string;
+  companyDescription: string;
+  quickTakeaway: string;
   story: string;
   trend: string;
   strength: number;
   risk: number;
   momentum: string;
   whyMoved: string;
+  whyItMattersBlock: WhyItMattersBlock;
   similarStocks: { ticker: string; reason: string }[];
-  news: { headline: string; source: string; datetime: string; url: string }[];
+  news: StockNewsItem[];
+  isCurated: boolean;
+  limitedData: boolean;
 }
+
+export interface BasicStockSummary {
+  ticker: string;
+  name: string;
+  logoUrl?: string;
+  price: number;
+  changePercent: number;
+  dailyChangePercent: number;
+  monthlyChangePercent: number | null;
+  yearlyChangePercent: number | null;
+  sector: string;
+  industry: string;
+  companyDescription: string;
+  quickTakeaway: string;
+  trend: string;
+  strength: number;
+  risk: number;
+  momentum: string;
+  whyItMattersBlock: WhyItMattersBlock;
+  isCurated: boolean;
+  limitedData: boolean;
+}
+
+export type SimilarStockItem = { ticker: string; reason: string };
+export type StockNewsItem = DisplayNewsHeadline;
 
 type LocalStockContext = {
   sectorName: string | null;
   industryLabel: string | null;
-  similarStocks: { ticker: string; reason: string }[];
+  themeNames: string[];
+  industryGroups: string[];
+  similarStocks: SimilarStockItem[];
 };
-
-function sanitizeAiText(text: string) {
-  return text
-    .replace(/#/g, '')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
 
 function withLanguageInstruction(prompt: string, language?: string | null) {
   return `${prompt.trim()}\n\nLanguage:\n- ${getAiLanguageInstruction(language)}`;
@@ -69,7 +105,7 @@ export async function searchStocks(query: string) {
 
     return (data.result || []).map((item: any) => ({
       ticker: item.symbol,
-      name: item.description,
+      name: sanitizeCompanyName(item.description, item.symbol) || item.symbol,
       type: item.type,
     }));
   } catch (error) {
@@ -143,6 +179,8 @@ function findLocalStockContext(symbol: string): LocalStockContext {
     return {
       sectorName: null,
       industryLabel: null,
+      themeNames: [],
+      industryGroups: [],
       similarStocks: [],
     };
   }
@@ -155,6 +193,10 @@ function findLocalStockContext(symbol: string): LocalStockContext {
   return {
     sectorName: firstMatch.sectorName,
     industryLabel: firstMatch.industryGroups[0] || firstMatch.themeName,
+    themeNames: Array.from(new Set(matches.map((match) => match.themeName))),
+    industryGroups: Array.from(
+      new Set(matches.flatMap((match) => match.industryGroups.filter(Boolean)))
+    ),
     similarStocks: similarTickers.map((ticker) => ({
       ticker,
       reason: `Related to ${firstMatch.themeName}`,
@@ -164,6 +206,12 @@ function findLocalStockContext(symbol: string): LocalStockContext {
 
 export function getSimilarStocksForSymbol(symbol: string) {
   return findLocalStockContext(symbol.toUpperCase()).similarStocks;
+}
+
+function buildWhyMovedFallback(symbol: string, language?: string | null) {
+  return isTraditionalChinese(language)
+    ? `${symbol} 暫時沒有明顯的新消息，短線仍要看板塊和市場情緒。`
+    : `${symbol} has no clear fresh catalyst right now, so sector and market sentiment still matter most.`;
 }
 
 async function fetchYahooPerformanceMetrics(
@@ -286,15 +334,19 @@ async function fetchCachedProfileAndNews(symbol: string) {
   return { quote, profile, news };
 }
 
-async function buildStockSummary(symbol: string, language: AppLanguage): Promise<StockSummary> {
+async function buildBasicStockSummary(
+  symbol: string,
+  language: AppLanguage
+): Promise<BasicStockSummary> {
   const localContext = findLocalStockContext(symbol);
+  const isCurated = Boolean(localContext.sectorName || localContext.themeNames.length);
   const freshQuote = await fetchQuoteSnapshot(symbol, {
     allowFallback: true,
     timeoutMs: QUOTE_PRIMARY_TIMEOUT_MS,
     retries: 0,
     fallbackTimeoutMs: QUOTE_FALLBACK_TIMEOUT_MS,
     fallbackRetries: 0,
-    routeLabel: 'stock-detail',
+    routeLabel: 'stock-detail-basic',
   });
   const cachedDetail = await fetchCachedProfileAndNews(symbol);
 
@@ -307,6 +359,7 @@ async function buildStockSummary(symbol: string, language: AppLanguage): Promise
   const industryLabel =
     cachedDetail.profile?.finnhubIndustry || localContext.industryLabel || 'Unknown';
   const sectorLabel = localContext.sectorName || cachedDetail.profile?.finnhubIndustry || 'Unknown';
+  const name = sanitizeCompanyName(cachedDetail.profile?.name, symbol) || symbol;
 
   const trendCategory = getTrendLabel(changePercent);
   const momentum = getMomentumLabel(changePercent);
@@ -317,6 +370,131 @@ async function buildStockSummary(symbol: string, language: AppLanguage): Promise
     price,
     changePercent
   );
+  const companyDescription = buildCompanyDescription(
+    {
+      ticker: symbol,
+      name,
+      sector: sectorLabel,
+      industry: industryLabel,
+      themeNames: localContext.themeNames,
+      industryGroups: localContext.industryGroups,
+    },
+    language
+  );
+  const quickTakeaway = buildQuickTakeaway(
+    {
+      trend: trendCategory,
+      momentum,
+      strength: strengthScore,
+      risk: riskScore,
+      changePercent,
+    },
+    language
+  );
+
+  return {
+    ticker: symbol,
+    name,
+    logoUrl: typeof cachedDetail.profile?.logo === 'string' ? cachedDetail.profile.logo : undefined,
+    price,
+    changePercent,
+    dailyChangePercent: performanceMetrics.dailyChangePercent,
+    monthlyChangePercent: performanceMetrics.monthlyChangePercent,
+    yearlyChangePercent: performanceMetrics.yearlyChangePercent,
+    sector: sectorLabel,
+    industry: industryLabel,
+    companyDescription,
+    quickTakeaway,
+    trend: trendCategory,
+    strength: strengthScore,
+    risk: riskScore,
+    momentum,
+    whyItMattersBlock: buildStockWhyItMatters(
+      {
+        name,
+        sector: sectorLabel,
+        industry: industryLabel,
+        trend: trendCategory,
+        momentum,
+        risk: riskScore,
+        themeNames: localContext.themeNames,
+        industryGroups: localContext.industryGroups,
+      },
+      language
+    ),
+    isCurated,
+    limitedData: !isCurated,
+  };
+}
+
+export async function getBasicStockSummary(
+  ticker: string,
+  language: AppLanguage | string | null = 'English'
+): Promise<BasicStockSummary> {
+  const symbol = ticker.toUpperCase();
+  const normalizedLanguage = normalizeAppLanguage(language);
+
+  return getCachedBasicStockSummary(symbol, normalizedLanguage, () =>
+    buildBasicStockSummary(symbol, normalizedLanguage)
+  );
+}
+
+export async function getStockNews(
+  ticker: string,
+  language: AppLanguage | string | null = 'English'
+): Promise<StockNewsItem[]> {
+  const symbol = ticker.toUpperCase();
+  const cachedDetail = await fetchCachedProfileAndNews(symbol);
+
+  const newsItems = (cachedDetail.news || []).slice(0, 5).map((item: any) => ({
+    headline: item.headline,
+    source: item.source,
+    datetime: item.datetime,
+    url: item.url,
+  }));
+
+  return buildDisplayNewsHeadlines(newsItems, language);
+}
+
+export async function getStockWhyMoved(
+  ticker: string,
+  language: AppLanguage | string | null = 'English'
+) {
+  const symbol = ticker.toUpperCase();
+  const normalizedLanguage = normalizeAppLanguage(language);
+  const cachedDetail = await fetchCachedProfileAndNews(symbol);
+
+  try {
+    const whyResponse = await openai.chat.completions.create({
+      model: 'gpt-4-turbo',
+      messages: [
+        { role: 'system', content: withLanguageInstruction(whyMovedPrompt, normalizedLanguage) },
+        {
+          role: 'user',
+          content: `Symbol: ${symbol}\nRecent news: ${(cachedDetail.news || [])
+            .slice(0, 3)
+            .map((item: any) => item.headline)
+            .join('; ')}`,
+        },
+      ],
+      max_tokens: 120,
+    });
+
+    return sanitizeAiText(
+      whyResponse?.choices?.[0]?.message?.content?.trim() ||
+        buildWhyMovedFallback(symbol, normalizedLanguage)
+    );
+  } catch (error) {
+    console.error('OpenAI whyMoved error:', error);
+    return buildWhyMovedFallback(symbol, normalizedLanguage);
+  }
+}
+
+async function buildStockSummary(symbol: string, language: AppLanguage): Promise<StockSummary> {
+  const localContext = findLocalStockContext(symbol);
+  const basicSummary = await getBasicStockSummary(symbol, language);
+  const cachedDetail = await fetchCachedProfileAndNews(symbol);
+  const news = await getStockNews(symbol, language);
 
   let story = isTraditionalChinese(language) ? '暫時未有解釋。' : 'No explanation available.';
   try {
@@ -326,7 +504,7 @@ async function buildStockSummary(symbol: string, language: AppLanguage): Promise
         { role: 'system', content: withLanguageInstruction(explainStockPrompt, language) },
         {
           role: 'user',
-          content: `Company: ${cachedDetail.profile?.name || symbol}\nIndustry: ${industryLabel}\nWrite a beginner-friendly explanation in no more than 3 short sentences.`,
+          content: `Company: ${cachedDetail.profile?.name || symbol}\nIndustry: ${basicSummary.industry}\nWrite a beginner-friendly explanation in no more than 3 short sentences.`,
         },
       ],
       max_tokens: 100,
@@ -340,58 +518,28 @@ async function buildStockSummary(symbol: string, language: AppLanguage): Promise
     console.error('OpenAI explain error:', error);
   }
 
-  let whyMoved = isTraditionalChinese(language)
-    ? '暫時未有股價變動解釋。'
-    : 'No movement explanation.';
-  try {
-    const whyResponse = await openai.chat.completions.create({
-      model: 'gpt-4-turbo',
-      messages: [
-        { role: 'system', content: withLanguageInstruction(whyMovedPrompt, language) },
-        {
-          role: 'user',
-          content: `Symbol: ${symbol}\nRecent news: ${(cachedDetail.news || [])
-            .slice(0, 3)
-            .map((item: any) => item.headline)
-            .join('; ')}`,
-        },
-      ],
-      max_tokens: 70,
-    });
-
-    whyMoved = sanitizeAiText(
-      whyResponse?.choices?.[0]?.message?.content?.trim() ||
-        (isTraditionalChinese(language)
-          ? '暫時未有股價變動解釋。'
-          : 'No movement explanation.')
-    );
-  } catch (error) {
-    console.error('OpenAI whyMoved error:', error);
-  }
+  const whyMoved = await getStockWhyMoved(symbol, language);
 
   return {
-    ticker: symbol,
-    name: cachedDetail.profile?.name || symbol,
-    price,
-    changePercent,
-    dailyChangePercent: performanceMetrics.dailyChangePercent,
-    monthlyChangePercent: performanceMetrics.monthlyChangePercent,
-    yearlyChangePercent: performanceMetrics.yearlyChangePercent,
-    sector: sectorLabel,
-    industry: industryLabel,
+    ...basicSummary,
     story,
-    trend: trendCategory,
-    strength: strengthScore,
-    risk: riskScore,
-    momentum,
     whyMoved,
+    whyItMattersBlock: buildStockWhyItMatters(
+      {
+        name: basicSummary.name,
+        sector: basicSummary.sector,
+        industry: basicSummary.industry,
+        whyMoved,
+        trend: basicSummary.trend,
+        momentum: basicSummary.momentum,
+        risk: basicSummary.risk,
+        themeNames: localContext.themeNames,
+        industryGroups: localContext.industryGroups,
+      },
+      language
+    ),
     similarStocks: localContext.similarStocks,
-    news: (cachedDetail.news || []).slice(0, 5).map((item: any) => ({
-      headline: item.headline,
-      source: item.source,
-      datetime: item.datetime,
-      url: item.url,
-    })),
+    news,
   };
 }
 

@@ -154,22 +154,20 @@ function logQuoteProviderResult(
     resultSource?: 'cache' | 'live' | 'stale-cache';
   }
 ) {
+  if (
+    routeLabel === 'watchlist-quotes' &&
+    (diagnostic.status === 429 || diagnostic.failureType === 'rate-limit')
+  ) {
+    return;
+  }
+
   console.log('[QUOTE PIPELINE]', {
-    route: routeLabel,
     symbol,
     provider: diagnostic.provider,
     endpoint: diagnostic.endpoint,
-    transport: diagnostic.transport,
-    durationMs: diagnostic.durationMs,
-    fromCache: diagnostic.fromCache,
-    resultSource: options.resultSource || 'live',
-    parallelMode: options.parallelMode,
-    winner: options.winner || null,
-    success: diagnostic.success,
     status: diagnostic.status,
-    headers: diagnostic.headers,
-    failureType: diagnostic.failureType,
-    error: diagnostic.error,
+    durationMs: diagnostic.durationMs,
+    rateLimitRemaining: diagnostic.headers?.remaining || null,
   });
 }
 

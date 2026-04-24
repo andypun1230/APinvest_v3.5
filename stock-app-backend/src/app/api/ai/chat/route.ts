@@ -2,7 +2,12 @@ import { NextResponse } from 'next/server';
 import openai from '../../../../lib/openai';
 import { appChatPrompt } from '../../../../prompts';
 import { CURATED_SECTORS } from '../../../../data/discover-taxonomy';
-import { getAiLanguageInstruction, normalizeAppLanguage } from '../../../../lib/i18n/app-language';
+import { sanitizeAiText } from '../../../../lib/ai/sanitize-ai-text';
+import {
+  getAiLanguageInstruction,
+  isTraditionalChinese,
+  normalizeAppLanguage,
+} from '../../../../lib/i18n/app-language';
 
 type ChatHistoryItem = {
   role?: string;
@@ -82,51 +87,74 @@ function buildContextBlock(context: ChatContextPayload) {
   return lines.length ? `\n\nAPinvest context:\n${lines.join('\n')}` : '';
 }
 
-function buildFollowUpSuggestions(context: ChatContextPayload, question: string) {
+function buildFollowUpSuggestions(
+  context: ChatContextPayload,
+  question: string,
+  language: string
+) {
   const normalizedQuestion = question.toLowerCase();
+  const zh = isTraditionalChinese(language);
 
   if (context.activeStock) {
-    return [
-      'Explain this simpler',
-      'What are the risks?',
-      'What sector is this in?',
-      'Show related stocks',
-    ];
+    return zh
+      ? ['請再簡單一點', '有什麼風險？', '它屬於哪個板塊？', '顯示相關股票']
+      : [
+          'Explain this simpler',
+          'What are the risks?',
+          'What sector is this in?',
+          'Show related stocks',
+        ];
   }
 
   if (context.activeTheme) {
-    return [
-      'Explain this simpler',
-      'Which stocks fit this theme?',
-      'What are the risks?',
-      'Why does this matter?',
-    ];
+    return zh
+      ? ['請再簡單一點', '哪些股票屬於這個主題？', '有什麼風險？', '這為什麼重要？']
+      : [
+          'Explain this simpler',
+          'Which stocks fit this theme?',
+          'What are the risks?',
+          'Why does this matter?',
+        ];
   }
 
   if (context.activeSector) {
-    return [
-      'Explain this simpler',
-      'Which themes matter here?',
-      'Show related stocks',
-      'Why does this matter?',
-    ];
+    return zh
+      ? ['請再簡單一點', '這裡有哪些重要主題？', '顯示相關股票', '這為什麼重要？']
+      : [
+          'Explain this simpler',
+          'Which themes matter here?',
+          'Show related stocks',
+          'Why does this matter?',
+        ];
   }
 
   if (normalizedQuestion.includes('market')) {
-    return [
-      'Explain this simpler',
-      'What are the strongest sectors?',
-      'Why does this matter?',
-      'What are the risks?',
-    ];
+    return zh
+      ? ['請再簡單一點', '目前最強的板塊是什麼？', '這為什麼重要？', '有什麼風險？']
+      : [
+          'Explain this simpler',
+          'What are the strongest sectors?',
+          'Why does this matter?',
+          'What are the risks?',
+        ];
   }
 
-  return [
-    'Explain this simpler',
-    'Show related stocks',
-    'What are the risks?',
-    'Why does this matter?',
-  ];
+  return zh
+    ? ['請再簡單一點', '顯示相關股票', '有什麼風險？', '這為什麼重要？']
+    : [
+        'Explain this simpler',
+        'Show related stocks',
+        'What are the risks?',
+        'Why does this matter?',
+      ];
+}
+
+function sanitizeChatText(text: string, language: string) {
+  const fallback = isTraditionalChinese(language)
+    ? '暫時未能產生回應。'
+    : 'No response generated.';
+
+  return sanitizeAiText(text, fallback);
 }
 
 function findMentionedEntities(text: string, context: ChatContextPayload) {
@@ -253,8 +281,8 @@ export async function POST(request: Request) {
       max_output_tokens: 320,
     });
 
-    const text = response.output_text || 'No response generated.';
-    const followUpSuggestions = buildFollowUpSuggestions(context, question);
+    const text = sanitizeChatText(response.output_text || '', language);
+    const followUpSuggestions = buildFollowUpSuggestions(context, question, language);
     const entities = findMentionedEntities(text, context);
 
     return NextResponse.json({

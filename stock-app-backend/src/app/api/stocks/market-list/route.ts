@@ -1,13 +1,13 @@
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
+
 import { NextResponse } from 'next/server';
+import { getCachedSearchMarketList } from '../../../../lib/api/marketOverviewCache';
 import {
-  buildDebugRouteResponse,
-  debugQuoteRequest,
-  logDebugRouteSummary,
-} from '../../../../lib/api/debugQuoteRequest';
+  buildCuratedStockCatalog,
+  getCachedTickerNameMap,
+} from '../../../../lib/rankings/curatedStockCatalog';
 import { fetchQuotesLimited } from '../../../../lib/api/fetchQuotesLimited';
-import { getDebugRequestConfig } from '../../../../lib/api/isDebugMode';
 import {
   fetchQuoteSnapshotDetailed,
   QuoteSnapshot,
@@ -17,217 +17,200 @@ import {
   QUOTE_FALLBACK_TIMEOUT_MS,
   QUOTE_PRIMARY_TIMEOUT_MS,
 } from '../../../../lib/api/quoteProviderConfig';
+import { sanitizeCompanyName } from '../../../../lib/company-name';
+import {
+  buildDebugRouteResponse,
+  debugQuoteRequest,
+  logDebugRouteSummary,
+} from '../../../../lib/api/debugQuoteRequest';
+import { getDebugRequestConfig } from '../../../../lib/api/isDebugMode';
 
-type MarketListSection = 'marketOverview' | 'sectorQuotes';
-type MarketListSymbol = {
+type SearchMarketItem = {
   ticker: string;
-  name: string;
-  section: MarketListSection;
-  priority: 'critical' | 'secondary' | 'optional';
-};
-
-type MarketListQuote = {
-  ticker: string;
-  name: string;
+  companyName: string;
   price: number;
   changePercent: number;
 };
 
-type MarketListResponse = {
-  marketOverview: MarketListQuote[];
-  sectorQuotes: MarketListQuote[];
+type SearchMarketListResponse = {
+  mostActive: SearchMarketItem[];
+  biggestMovers: SearchMarketItem[];
   failedSymbols: string[];
   partial: boolean;
 };
 
+type CuratedEntry = ReturnType<typeof buildCuratedStockCatalog>[number];
+
 const ROUTE_CACHE_TTL_MS = QUOTE_CACHE_TTL_MS;
-const MARKET_LIST_TIME_BUDGET_MS = 5000;
+const SEARCH_MARKET_TIME_BUDGET_MS = 6500;
+const SEARCH_MARKET_LIMIT = 6;
+const SEARCH_MARKET_CANDIDATE_LIMIT = 72;
 
-const MARKET_LIST_SYMBOLS: MarketListSymbol[] = [
-  { ticker: 'SPY', name: 'S&P 500', section: 'marketOverview', priority: 'critical' },
-  { ticker: 'QQQ', name: 'Nasdaq 100', section: 'marketOverview', priority: 'critical' },
-  { ticker: 'DIA', name: 'Dow Jones', section: 'marketOverview', priority: 'critical' },
-  { ticker: '^VIX', name: 'VIX', section: 'marketOverview', priority: 'critical' },
-  { ticker: 'XLK', name: 'Technology', section: 'sectorQuotes', priority: 'secondary' },
-  { ticker: 'XLV', name: 'Healthcare', section: 'sectorQuotes', priority: 'secondary' },
-  { ticker: 'XLF', name: 'Financials', section: 'sectorQuotes', priority: 'secondary' },
-  { ticker: 'XLE', name: 'Energy', section: 'sectorQuotes', priority: 'secondary' },
-];
+function isValidQuote(quote: QuoteSnapshot | null) {
+  return (
+    !!quote &&
+    typeof quote.price === 'number' &&
+    Number.isFinite(quote.price) &&
+    quote.price > 2 &&
+    typeof quote.changePercent === 'number' &&
+    Number.isFinite(quote.changePercent)
+  );
+}
 
-function prioritizeMarketList() {
+function toSearchMarketItem(
+  entry: CuratedEntry,
+  quote: QuoteSnapshot,
+  namesByTicker: Map<string, string>
+): SearchMarketItem {
   return {
-    critical: MARKET_LIST_SYMBOLS.filter((symbol) => symbol.priority === 'critical'),
-    secondary: MARKET_LIST_SYMBOLS.filter((symbol) => symbol.priority === 'secondary'),
-    optional: MARKET_LIST_SYMBOLS.filter((symbol) => symbol.priority === 'optional'),
+    ticker: entry.ticker,
+    companyName: sanitizeCompanyName(namesByTicker.get(entry.ticker), entry.ticker) || entry.ticker,
+    price: quote.price,
+    changePercent: quote.changePercent,
   };
 }
 
-function buildMarketListQuote(
-  symbol: MarketListSymbol,
-  snapshot: QuoteSnapshot | null
-): MarketListQuote | null {
-  if (!snapshot) {
-    return null;
-  }
-
-  return {
-    ticker: symbol.ticker,
-    name: symbol.name,
-    price: snapshot.price,
-    changePercent: snapshot.changePercent,
-  };
+function isUsefulForBeginners(item: SearchMarketItem) {
+  return (
+    /^[A-Z.\-]+$/.test(item.ticker) &&
+    item.companyName.trim().length > 0 &&
+    item.price > 2 &&
+    Math.abs(item.changePercent) <= 25
+  );
 }
 
-function buildPartialMarketListResponse({
-  marketOverview,
-  sectorQuotes,
-  failedSymbols,
-  partial,
-}: MarketListResponse): MarketListResponse {
+function getRelevanceScore(entry: CuratedEntry) {
+  const themeScore = Math.min(entry.themeNames.length, 4) * 3;
+  const sectorScore = Math.min(entry.sectorNames.length, 2) * 2;
+  const industryScore = Math.min(entry.industryGroups.length, 4);
+  return themeScore + sectorScore + industryScore;
+}
+
+function pickCandidateUniverse(catalog: CuratedEntry[]) {
+  return [...catalog]
+    .sort((a, b) => {
+      const relevanceDelta = getRelevanceScore(b) - getRelevanceScore(a);
+      if (relevanceDelta !== 0) {
+        return relevanceDelta;
+      }
+
+      const themeDelta = b.themeNames.length - a.themeNames.length;
+      if (themeDelta !== 0) {
+        return themeDelta;
+      }
+
+      return a.ticker.localeCompare(b.ticker);
+    })
+    .slice(0, SEARCH_MARKET_CANDIDATE_LIMIT);
+}
+
+function pickMostActive(items: Array<SearchMarketItem & { activityScore: number }>) {
+  return items
+    .filter((item) => Math.abs(item.changePercent) >= 0.2)
+    .sort((a, b) => {
+      if (b.activityScore !== a.activityScore) {
+        return b.activityScore - a.activityScore;
+      }
+
+      return Math.abs(b.changePercent) - Math.abs(a.changePercent);
+    })
+    .slice(0, SEARCH_MARKET_LIMIT)
+    .map(({ activityScore, ...item }) => item);
+}
+
+function pickBiggestMovers(items: SearchMarketItem[]) {
+  return items
+    .filter((item) => Math.abs(item.changePercent) >= 0.8)
+    .sort((a, b) => Math.abs(b.changePercent) - Math.abs(a.changePercent))
+    .slice(0, SEARCH_MARKET_LIMIT);
+}
+
+async function fetchSearchMarketUniverse() {
+  const startedAt = Date.now();
+  const fullCatalog = buildCuratedStockCatalog();
+  const catalog = pickCandidateUniverse(fullCatalog);
+  const namesByTicker = await getCachedTickerNameMap();
+  const failedSymbols = new Set<string>();
+
+  const { results } = await fetchQuotesLimited({
+    tickers: catalog.map((entry) => entry.ticker),
+    concurrency: 8,
+    label: 'search market quote',
+    fetcher: async (ticker) => {
+      const result = await fetchQuoteSnapshotDetailed(ticker, {
+        ttlMs: ROUTE_CACHE_TTL_MS,
+        allowFallback: true,
+        timeoutMs: QUOTE_PRIMARY_TIMEOUT_MS,
+        retries: 0,
+        fallbackTimeoutMs: QUOTE_FALLBACK_TIMEOUT_MS,
+        fallbackRetries: 0,
+        routeLabel: 'market-list',
+        parallelProviders: false,
+      });
+
+      if (!isValidQuote(result.quote)) {
+        failedSymbols.add(ticker);
+        return null;
+      }
+
+      return result.quote;
+    },
+  });
+
+  const quoteByTicker = new Map(results.map((quote) => [quote.ticker.toUpperCase(), quote]));
+  const filteredItems = catalog
+    .map((entry) => {
+      const quote = quoteByTicker.get(entry.ticker.toUpperCase());
+      if (!quote) {
+        return null;
+      }
+
+      const item = toSearchMarketItem(entry, quote, namesByTicker);
+      if (!isUsefulForBeginners(item)) {
+        return null;
+      }
+
+      const relevanceScore = getRelevanceScore(entry);
+
+      return {
+        ...item,
+        activityScore: relevanceScore * 2 + Math.min(Math.abs(item.changePercent), 8),
+      };
+    })
+    .filter((item): item is SearchMarketItem & { activityScore: number } => Boolean(item));
+
+  const mostActive = pickMostActive(filteredItems);
+  const biggestMovers = pickBiggestMovers(filteredItems);
+  const partial =
+    failedSymbols.size > 0 ||
+    Date.now() - startedAt >= SEARCH_MARKET_TIME_BUDGET_MS ||
+    mostActive.length < 3 ||
+    biggestMovers.length < 3;
+
   return {
-    marketOverview,
-    sectorQuotes,
-    failedSymbols,
+    mostActive,
+    biggestMovers,
+    failedSymbols: Array.from(failedSymbols),
     partial,
   };
 }
 
-/*
- * keep original route behavior
- * The route still fetches critical symbols first and secondary symbols later,
- * but now each quote uses the shared cache-first parallel provider pipeline.
- */
-async function fetchQuoteSafe(
-  symbol: MarketListSymbol,
-  options: {
-    allowFallback: boolean;
-  }
-) {
-  const normalizedTicker = symbol.ticker.toUpperCase();
-  const result = await fetchQuoteSnapshotDetailed(normalizedTicker, {
-    ttlMs: ROUTE_CACHE_TTL_MS,
-    allowFallback: options.allowFallback,
-    timeoutMs: QUOTE_PRIMARY_TIMEOUT_MS,
-    retries: 0,
-    fallbackTimeoutMs: QUOTE_FALLBACK_TIMEOUT_MS,
-    fallbackRetries: 0,
-    routeLabel: 'market-list',
-    parallelProviders: false,
-  });
-
-  if (!result.quote) {
-    return {
-      symbol: normalizedTicker,
-      data: null,
-      error:
-        result.bothFailedErrors.join('; ') ||
-        result.providerDiagnostics.primary.error ||
-        'Quote returned no data',
-    };
-  }
-
-  return {
-    symbol: normalizedTicker,
-    data: buildMarketListQuote(symbol, result.quote),
-    error: null,
-  };
-}
-
-async function fetchMarketListGroup(
-  symbols: MarketListSymbol[],
-  options: {
-    allowFallback: boolean;
-    concurrency: number;
-    label: string;
-  }
-) {
-  const symbolsByTicker = new Map(
-    symbols.map((symbol) => [symbol.ticker.toUpperCase(), symbol])
-  );
-  const errorBySymbol = new Map<string, string>();
-
-  const { results, failedTickers } = await fetchQuotesLimited({
-    tickers: symbols.map((symbol) => symbol.ticker),
-    concurrency: options.concurrency,
-    label: options.label,
-    fetcher: async (ticker) => {
-      const symbol = symbolsByTicker.get(ticker);
-
-      if (!symbol) {
-        errorBySymbol.set(ticker, 'Missing symbol definition');
-        return null;
-      }
-
-      const result = await fetchQuoteSafe(symbol, {
-        allowFallback: options.allowFallback,
-      });
-
-      if (!result.data && result.error) {
-        errorBySymbol.set(result.symbol, result.error);
-      }
-
-      return result.data;
-    },
-  });
-
-  return {
-    quotes: results,
-    failedSymbols: failedTickers,
-    errorBySymbol,
-  };
-}
-
-function mergeQuotesInRequestedOrder(
-  symbols: MarketListSymbol[],
-  primaryQuotes: MarketListQuote[],
-  fallbackQuotes: MarketListQuote[] = []
-) {
-  const quoteByTicker = new Map<string, MarketListQuote>();
-
-  [...primaryQuotes, ...fallbackQuotes].forEach((quote) => {
-    quoteByTicker.set(quote.ticker.toUpperCase(), quote);
-  });
-
-  return symbols
-    .map((symbol) => quoteByTicker.get(symbol.ticker.toUpperCase()) || null)
-    .filter((quote): quote is MarketListQuote => Boolean(quote));
-}
-
 export async function GET(request: Request) {
-  const startedAt = Date.now();
-  const failedSymbols = new Set<string>();
-  const debugConfig = getDebugRequestConfig(request, 'SPY');
+  const debugConfig = getDebugRequestConfig(request, 'AAPL');
 
-  // DEBUG MODE ONLY
   if (debugConfig.enabled) {
     const debugResult = await debugQuoteRequest({
       route: 'market-list',
       symbol: debugConfig.symbol,
       ttlMs: ROUTE_CACHE_TTL_MS,
     });
-    const data = buildPartialMarketListResponse({
-      marketOverview: debugResult.quote
-        ? [
-            {
-              ticker: debugResult.quote.ticker,
-              name: debugConfig.symbol,
-              price: debugResult.quote.price,
-              changePercent: debugResult.quote.changePercent,
-            },
-          ]
-        : [],
-      sectorQuotes: [],
-      failedSymbols: debugResult.quote ? [] : [debugConfig.symbol],
-      partial: debugResult.partial,
-    });
-    const timingMs = Date.now() - startedAt;
 
     logDebugRouteSummary({
       route: 'market-list',
       symbol: debugConfig.symbol,
       source: debugResult.source,
       partial: debugResult.partial,
-      timingMs,
+      timingMs: 0,
       parallelMode: debugResult.parallelMode,
       winner: debugResult.winner,
       usedStaleCache: debugResult.usedStaleCache,
@@ -240,7 +223,7 @@ export async function GET(request: Request) {
         symbol: debugConfig.symbol,
         source: debugResult.source,
         partial: debugResult.partial,
-        timingMs,
+        timingMs: 0,
         providerDiagnostics: debugResult.providerDiagnostics,
         rateLimitHeaders: debugResult.rateLimitHeaders,
         parallelMode: debugResult.parallelMode,
@@ -248,60 +231,35 @@ export async function GET(request: Request) {
         usedStaleCache: debugResult.usedStaleCache,
         bothProvidersFailed: debugResult.bothProvidersFailed,
         bothFailedErrors: debugResult.bothFailedErrors,
-        data,
+        data: {
+          mostActive: debugResult.quote
+            ? [
+                {
+                  ticker: debugResult.quote.ticker,
+                  companyName: debugConfig.symbol,
+                  price: debugResult.quote.price,
+                  changePercent: debugResult.quote.changePercent,
+                },
+              ]
+            : [],
+          biggestMovers: [],
+          failedSymbols: debugResult.quote ? [] : [debugConfig.symbol],
+          partial: debugResult.partial,
+        },
       })
     );
   }
 
   try {
-    const { critical, secondary } = prioritizeMarketList();
-
-    const criticalQuotes = await fetchMarketListGroup(critical, {
-      allowFallback: true,
-      concurrency: 2,
-      label: 'market list critical quote',
-    });
-    criticalQuotes.failedSymbols.forEach((ticker) => failedSymbols.add(ticker));
-    const marketOverview = mergeQuotesInRequestedOrder(critical, criticalQuotes.quotes);
-
-    const elapsedMs = Date.now() - startedAt;
-    const shouldFetchSecondary =
-      elapsedMs < MARKET_LIST_TIME_BUDGET_MS && marketOverview.length >= 2;
-
-    let sectorQuotes: MarketListQuote[] = [];
-
-    if (shouldFetchSecondary) {
-      const secondaryQuotes = await fetchMarketListGroup(secondary, {
-        allowFallback: false,
-        concurrency: 2,
-        label: 'market list sector quote',
-      });
-
-      secondaryQuotes.failedSymbols.forEach((ticker) => failedSymbols.add(ticker));
-      sectorQuotes = mergeQuotesInRequestedOrder(secondary, secondaryQuotes.quotes);
-    }
-
-    return NextResponse.json(
-      buildPartialMarketListResponse({
-        marketOverview,
-        sectorQuotes,
-        failedSymbols: Array.from(failedSymbols),
-        partial:
-          failedSymbols.size > 0 ||
-          !shouldFetchSecondary ||
-          marketOverview.length < critical.length,
-      })
-    );
+    const data = await getCachedSearchMarketList(fetchSearchMarketUniverse);
+    return NextResponse.json(data as SearchMarketListResponse);
   } catch (error) {
-    console.warn('Market list route fell back to partial empty response:', error);
-
-    return NextResponse.json(
-      buildPartialMarketListResponse({
-        marketOverview: [],
-        sectorQuotes: [],
-        failedSymbols: Array.from(failedSymbols),
-        partial: true,
-      })
-    );
+    console.warn('Search market list route fell back to empty response:', error);
+    return NextResponse.json({
+      mostActive: [],
+      biggestMovers: [],
+      failedSymbols: [],
+      partial: true,
+    } satisfies SearchMarketListResponse);
   }
 }

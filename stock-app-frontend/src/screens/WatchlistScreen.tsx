@@ -1,5 +1,7 @@
 import { API_BASE_URL } from '../config';
 import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import HelpIconButton from '../components/HelpIconButton';
+import HelpModal from '../components/HelpModal';
 import {
   View,
   Text,
@@ -7,12 +9,17 @@ import {
   Pressable,
   ActivityIndicator,
   FlatList,
+  Modal,
+  TextInput,
 } from 'react-native';
 import axios from 'axios';
+import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../context/AuthContext';
 import { useAppSettings } from '../context/SettingsContext';
+import { getHelpContent, HelpContentKey } from '../lib/helpContent';
 import { Ionicons } from '@expo/vector-icons';
+import { UI } from '../styles/uiTokens';
 
 type WatchlistItem = {
   id: string;
@@ -23,14 +30,20 @@ type WatchlistItem = {
   sort_order?: number | null;
   company_name?: string | null;
   tag?: string | null;
+  tags?: string[] | null;
   sector_name?: string | null;
+  note?: string | null;
 };
 
 type QuoteItem = {
   ticker: string;
-  price: number;
-  changePercent: number;
+  price: number | null;
+  changePercent: number | null;
+  stale?: boolean;
+  error?: string;
 };
+
+const WATCHLIST_REFRESH_COOLDOWN_MS = 45_000;
 
 type WatchlistRowProps = {
   item: WatchlistItem;
@@ -42,10 +55,15 @@ type WatchlistRowProps = {
   removeLoading: boolean;
   collapsed: boolean;
   isColorPickerOpen: boolean;
+  isTagEditorOpen: boolean;
+  noteActionLoading: boolean;
   onOpen: (ticker: string) => void;
   onRemove: (ticker: string) => void;
   onToggleColorPicker: (ticker: string) => void;
+  onToggleTagEditor: (ticker: string) => void;
+  onOpenNoteEditor: (item: WatchlistItem) => void;
   onSelectBookmarkColor: (ticker: string, nextColor: string, currentColor: string) => void;
+  onToggleTag: (ticker: string, tag: string, currentTags: string[]) => void;
 };
 
 const bookmarkColors = [
@@ -56,11 +74,38 @@ const bookmarkColors = [
   { key: 'purple', hex: '#7c3aed' },
 ];
 
+const presetTags = [
+  { key: 'AI', zh: 'AI' },
+  { key: 'Swing', zh: '波段' },
+  { key: 'Long-term', zh: '長線' },
+  { key: 'Watch', zh: '觀察' },
+];
+
+type WatchlistInsight = {
+  key: string;
+  label: string;
+  ticker: string;
+  changePercent: number;
+};
+
+function getSafeCompanyLabel(name: string | null | undefined, fallback: string) {
+  const trimmed = name?.trim();
+  if (!trimmed) {
+    return fallback;
+  }
+
+  if (/[<>]/.test(trimmed) || /\bhref\s*=|\/wiki\//i.test(trimmed)) {
+    return fallback;
+  }
+
+  return trimmed;
+}
+
 function getBookmarkHex(colorKey: string) {
   return bookmarkColors.find((item) => item.key === colorKey)?.hex || '#2563eb';
 }
 
-function getTrendLabel(changePercent?: number, isTraditionalChinese = false) {
+function getTrendLabel(changePercent?: number | null, isTraditionalChinese = false) {
   if (typeof changePercent !== 'number' || Number.isNaN(changePercent)) {
     return null;
   }
@@ -70,7 +115,7 @@ function getTrendLabel(changePercent?: number, isTraditionalChinese = false) {
   return isTraditionalChinese ? '中性' : 'Neutral';
 }
 
-function formatPrice(value?: number) {
+function formatPrice(value?: number | null) {
   if (typeof value !== 'number' || value <= 0 || Number.isNaN(value)) {
     return '--';
   }
@@ -78,7 +123,7 @@ function formatPrice(value?: number) {
   return `$${value.toFixed(2)}`;
 }
 
-function formatChange(value?: number) {
+function formatChange(value?: number | null) {
   if (typeof value !== 'number' || Number.isNaN(value)) {
     return '--';
   }
@@ -97,14 +142,25 @@ const WatchlistRow = memo(function WatchlistRow({
   removeLoading,
   collapsed,
   isColorPickerOpen,
+  isTagEditorOpen,
+  noteActionLoading,
   onOpen,
   onRemove,
   onToggleColorPicker,
+  onToggleTagEditor,
+  onOpenNoteEditor,
   onSelectBookmarkColor,
+  onToggleTag,
 }: WatchlistRowProps) {
   const hasQuote = typeof quote?.price === 'number' && quote.price > 0;
   const isPositive = typeof quote?.changePercent === 'number' ? quote.changePercent >= 0 : null;
   const trendLabel = getTrendLabel(quote?.changePercent, isTraditionalChinese);
+  const isUpdatingQuote =
+    (quoteLoading && !quote) ||
+    typeof quote?.price !== 'number' ||
+    Number.isNaN(quote.price);
+  const isDelayedQuote = quote?.stale === true && !isUpdatingQuote;
+  const userTags = Array.isArray(item.tags) ? item.tags : [];
   const pillBackground =
     isPositive === null ? theme.background : isPositive ? '#dcfce7' : '#fee2e2';
   const pillTextColor =
@@ -148,18 +204,14 @@ const WatchlistRow = memo(function WatchlistRow({
                   style={[styles.companyText, { color: theme.subtext }]}
                   numberOfLines={1}
                 >
-                  {item.company_name || item.ticker}
+                  {getSafeCompanyLabel(item.company_name, item.ticker)}
                 </Text>
               )}
             </View>
 
             <View style={styles.priceBlock}>
               <Text style={[styles.priceText, { color: theme.text }]}>
-                {quoteLoading && !quote
-                  ? isTraditionalChinese
-                    ? '載入中...'
-                    : 'Loading...'
-                  : formatPrice(quote?.price)}
+                {formatPrice(quote?.price)}
               </Text>
               <Text
                 style={[
@@ -170,12 +222,17 @@ const WatchlistRow = memo(function WatchlistRow({
                   },
                 ]}
               >
-                {quoteLoading && !quote
-                  ? isTraditionalChinese
-                    ? '檢查變動中...'
-                    : 'Checking move...'
-                  : formatChange(quote?.changePercent)}
+                {formatChange(quote?.changePercent)}
               </Text>
+              {isUpdatingQuote ? (
+                <Text style={[styles.delayedText, { color: theme.subtext }]}>
+                  {isTraditionalChinese ? '更新中...' : 'Updating...'}
+                </Text>
+              ) : isDelayedQuote ? (
+                <Text style={[styles.delayedText, { color: theme.subtext }]}>
+                  {isTraditionalChinese ? '延遲' : 'Delayed'}
+                </Text>
+              ) : null}
             </View>
           </View>
 
@@ -185,13 +242,25 @@ const WatchlistRow = memo(function WatchlistRow({
                 {item.tag ? (
                   <View
                     style={[
-                      styles.tagPill,
+                      styles.metaPill,
                       { backgroundColor: `${accentColorHex}14`, borderColor: `${accentColorHex}28` },
                     ]}
                   >
-                    <Text style={[styles.tagText, { color: accentColorHex }]}>{item.tag}</Text>
+                    <Text style={[styles.metaPillText, { color: accentColorHex }]}>{item.tag}</Text>
                   </View>
                 ) : null}
+
+                {userTags.map((tag) => (
+                  <View
+                    key={`${item.ticker}-${tag}`}
+                    style={[
+                      styles.metaPill,
+                      { backgroundColor: theme.background, borderColor: theme.border },
+                    ]}
+                  >
+                    <Text style={[styles.metaPillText, { color: theme.text }]}>{tag}</Text>
+                  </View>
+                ))}
 
                 {trendLabel ? (
                   <View style={[styles.trendPill, { backgroundColor: pillBackground }]}>
@@ -205,12 +274,67 @@ const WatchlistRow = memo(function WatchlistRow({
                   </Text>
                 ) : null}
               </View>
+            </View>
+          )}
+
+          {!collapsed && item.note ? (
+            <Text
+              style={[styles.noteText, { color: theme.subtext }]}
+              numberOfLines={2}
+            >
+              {item.note}
+            </Text>
+          ) : null}
+
+          {collapsed ? null : (
+            <View style={[styles.rowActions, { borderTopColor: theme.border }]}>
+              <Pressable
+                style={[
+                  styles.secondaryRowButton,
+                  {
+                    backgroundColor: settingsLikeSurface(theme),
+                    borderColor: theme.border,
+                  },
+                ]}
+                onPress={() => onOpenNoteEditor(item)}
+                disabled={removeLoading || noteActionLoading}
+              >
+                <Text style={[styles.secondaryRowButtonText, { color: theme.text }]}>
+                  {noteActionLoading
+                    ? isTraditionalChinese
+                      ? '儲存中...'
+                      : 'Saving...'
+                    : item.note
+                    ? isTraditionalChinese
+                      ? '註記'
+                      : 'Note'
+                    : isTraditionalChinese
+                    ? '加入註記'
+                    : 'Add note'}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                style={[
+                  styles.secondaryRowButton,
+                  {
+                    backgroundColor: settingsLikeSurface(theme),
+                    borderColor: theme.border,
+                  },
+                ]}
+                onPress={() => onToggleTagEditor(item.ticker)}
+                disabled={removeLoading}
+              >
+                <Text style={[styles.secondaryRowButtonText, { color: theme.text }]}>
+                  {isTraditionalChinese ? '標籤' : 'Tags'}
+                </Text>
+              </Pressable>
 
               <Pressable
                 style={[
                   styles.removeButton,
                   {
-                    backgroundColor: theme.background,
+                    backgroundColor: settingsLikeSurface(theme),
                     borderColor: theme.border,
                   },
                 ]}
@@ -257,6 +381,50 @@ const WatchlistRow = memo(function WatchlistRow({
               />
             );
           })}
+        </View>
+      ) : null}
+
+      {isTagEditorOpen ? (
+        <View
+          style={[
+            styles.tagEditorRow,
+            {
+              backgroundColor: theme.card,
+              borderColor: theme.border,
+            },
+          ]}
+        >
+          <Text style={[styles.tagEditorTitle, { color: theme.subtext }]}>
+            {isTraditionalChinese ? '選擇標籤' : 'Choose tags'}
+          </Text>
+          <View style={styles.tagEditorWrap}>
+            {presetTags.map((tag) => {
+              const isSelected = userTags.includes(tag.key);
+
+              return (
+                <Pressable
+                  key={`${item.ticker}-${tag.key}`}
+                  style={[
+                    styles.tagEditorChip,
+                    {
+                      backgroundColor: isSelected ? `${accentColorHex}16` : theme.background,
+                      borderColor: isSelected ? `${accentColorHex}34` : theme.border,
+                    },
+                  ]}
+                  onPress={() => onToggleTag(item.ticker, tag.key, userTags)}
+                >
+                  <Text
+                    style={[
+                      styles.tagEditorChipText,
+                      { color: isSelected ? accentColorHex : theme.text },
+                    ]}
+                  >
+                    {isTraditionalChinese ? tag.zh : tag.key}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
         </View>
       ) : null}
     </View>
@@ -332,14 +500,40 @@ export default function WatchlistScreen({ navigation }: any) {
   const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
   const [collapsedRows, setCollapsedRows] = useState(false);
   const [openColorPickerTicker, setOpenColorPickerTicker] = useState<string | null>(null);
+  const [openTagEditorTicker, setOpenTagEditorTicker] = useState<string | null>(null);
+  const [editingNoteTicker, setEditingNoteTicker] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState('');
   const [activeColorFilter, setActiveColorFilter] = useState<'all' | 'red' | 'blue' | 'yellow' | 'green' | 'purple'>('all');
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const [helpKey, setHelpKey] = useState<HelpContentKey | null>(null);
+  const [lastQuoteRefreshAt, setLastQuoteRefreshAt] = useState(0);
 
   const loadingRows = useMemo(() => Array.from({ length: 4 }, (_, index) => index), []);
+  const selectedHelpContent = useMemo(
+    () => getHelpContent(helpKey, isTraditionalChinese ? '繁體中文' : 'English'),
+    [helpKey, isTraditionalChinese]
+  );
 
-  const fetchQuotesForItems = useCallback(async (watchlistItems: WatchlistItem[]) => {
+  const refreshCooldownMessage = isTraditionalChinese
+    ? '價格稍後會更新，請稍等片刻。'
+    : 'Prices update shortly. Please wait a moment.';
+
+  const fetchQuotesForItems = useCallback(async (
+    watchlistItems: WatchlistItem[],
+    options?: { manualRefresh?: boolean }
+  ) => {
     if (!watchlistItems.length) {
       setQuotes({});
       setQuotesLoading(false);
+      return;
+    }
+
+    if (
+      options?.manualRefresh &&
+      lastQuoteRefreshAt > 0 &&
+      Date.now() - lastQuoteRefreshAt < WATCHLIST_REFRESH_COOLDOWN_MS
+    ) {
+      setMessage(refreshCooldownMessage);
       return;
     }
 
@@ -359,15 +553,18 @@ export default function WatchlistScreen({ navigation }: any) {
       }
 
       setQuotes(quoteMap);
+      setLastQuoteRefreshAt(Date.now());
       setLastUpdatedAt(new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }));
     } catch (error) {
       console.warn(error);
       setQuotes({});
-      setMessage((current) => current || 'Some live prices are unavailable right now.');
+      setMessage((current) =>
+        current || (isTraditionalChinese ? '部分即時價格暫時未能提供。' : 'Some live prices are unavailable.')
+      );
     } finally {
       setQuotesLoading(false);
     }
-  }, []);
+  }, [isTraditionalChinese, lastQuoteRefreshAt, refreshCooldownMessage]);
 
   const fetchWatchlist = useCallback(
     async (options?: { refresh?: boolean }) => {
@@ -397,10 +594,14 @@ export default function WatchlistScreen({ navigation }: any) {
         const watchlistItems = Array.isArray(res.data) ? res.data : [];
         setItems(watchlistItems);
         setOpenColorPickerTicker(null);
-        await fetchQuotesForItems(watchlistItems);
+        setOpenTagEditorTicker(null);
+        setEditingNoteTicker(null);
+        setLoading(false);
+        setRefreshing(false);
+        void fetchQuotesForItems(watchlistItems, { manualRefresh: options?.refresh });
       } catch (error) {
         console.warn(error);
-        setMessage('Unable to load your watchlist right now.');
+        setMessage(isTraditionalChinese ? '暫時無法載入觀察清單。' : 'Unable to load your watchlist.');
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -408,6 +609,18 @@ export default function WatchlistScreen({ navigation }: any) {
     },
     [USER_ID, fetchQuotesForItems, session?.access_token]
   );
+
+  const handleRefresh = useCallback(() => {
+    if (
+      lastQuoteRefreshAt > 0 &&
+      Date.now() - lastQuoteRefreshAt < WATCHLIST_REFRESH_COOLDOWN_MS
+    ) {
+      setMessage(refreshCooldownMessage);
+      return;
+    }
+
+    fetchWatchlist({ refresh: true });
+  }, [fetchWatchlist, lastQuoteRefreshAt, refreshCooldownMessage]);
 
   async function removeTicker(ticker: string) {
     if (!USER_ID || !session?.access_token) return;
@@ -428,6 +641,8 @@ export default function WatchlistScreen({ navigation }: any) {
         delete next[ticker];
         return next;
       });
+      setOpenTagEditorTicker((current) => (current === ticker ? null : current));
+      setEditingNoteTicker((current) => (current === ticker ? null : current));
       setMessage(`${ticker} removed from watchlist.`);
     } catch (error) {
       console.warn(error);
@@ -470,15 +685,149 @@ export default function WatchlistScreen({ navigation }: any) {
           item.ticker === ticker ? { ...item, bookmark_color: currentColor } : item
         )
       );
-      setMessage('Unable to update bookmark color right now.');
+      setMessage(isTraditionalChinese ? '暫時無法更新書籤顏色。' : 'Unable to update bookmark color.');
+    } finally {
+      setActionLoading(null);
+    }
+  }
+
+  async function togglePresetTag(ticker: string, nextTag: string, currentTags: string[]) {
+    if (!USER_ID || !session?.access_token) return;
+
+    const nextTags = currentTags.includes(nextTag)
+      ? currentTags.filter((tag) => tag !== nextTag)
+      : [...currentTags, nextTag];
+
+    try {
+      setActionLoading(`tag-${ticker}`);
+      setItems((current) =>
+        current.map((item) => (item.ticker === ticker ? { ...item, tags: nextTags } : item))
+      );
+
+      await axios.patch(
+        `${API_BASE_URL}/api/watchlist/${ticker}`,
+        { tags: nextTags },
+        {
+          headers: {
+            Authorization: `Bearer ${session.access_token}`,
+          },
+        }
+      );
+    } catch (error) {
+      console.warn(error);
+      setItems((current) =>
+        current.map((item) => (item.ticker === ticker ? { ...item, tags: currentTags } : item))
+      );
+      setMessage(isTraditionalChinese ? '暫時無法更新標籤。' : 'Unable to update tags right now.');
+    } finally {
+      setActionLoading(null);
+    }
+  }
+
+  const openNoteEditor = useCallback((item: WatchlistItem) => {
+    setOpenColorPickerTicker(null);
+    setOpenTagEditorTicker(null);
+    setEditingNoteTicker(item.ticker);
+    setNoteDraft(item.note || '');
+  }, []);
+
+  function closeNoteEditor() {
+    setEditingNoteTicker(null);
+    setNoteDraft('');
+  }
+
+  async function saveNoteForTicker() {
+    if (!USER_ID || !session?.access_token || !editingNoteTicker) return;
+
+    const ticker = editingNoteTicker;
+    const previousNote = items.find((item) => item.ticker === ticker)?.note || null;
+    const nextNote = noteDraft.trim() ? noteDraft.trim().slice(0, 220) : null;
+
+    try {
+      setActionLoading(`note-${ticker}`);
+      setItems((current) =>
+        current.map((item) => (item.ticker === ticker ? { ...item, note: nextNote } : item))
+      );
+
+      await axios.patch(
+        `${API_BASE_URL}/api/watchlist/${ticker}`,
+        { note: nextNote },
+        {
+          headers: {
+            Authorization: `Bearer ${session.access_token}`,
+          },
+        }
+      );
+
+      closeNoteEditor();
+    } catch (error) {
+      console.warn(error);
+      setItems((current) =>
+        current.map((item) => (item.ticker === ticker ? { ...item, note: previousNote } : item))
+      );
+      setMessage(isTraditionalChinese ? '暫時無法儲存註記。' : 'Unable to save note right now.');
+    } finally {
+      setActionLoading(null);
+    }
+  }
+
+  async function removeNoteForTicker() {
+    if (!USER_ID || !session?.access_token || !editingNoteTicker) return;
+
+    const ticker = editingNoteTicker;
+    const previousNote = items.find((item) => item.ticker === ticker)?.note || null;
+
+    try {
+      setActionLoading(`note-${ticker}`);
+      setItems((current) =>
+        current.map((item) => (item.ticker === ticker ? { ...item, note: null } : item))
+      );
+
+      await axios.patch(
+        `${API_BASE_URL}/api/watchlist/${ticker}`,
+        { note: null },
+        {
+          headers: {
+            Authorization: `Bearer ${session.access_token}`,
+          },
+        }
+      );
+
+      closeNoteEditor();
+    } catch (error) {
+      console.warn(error);
+      setItems((current) =>
+        current.map((item) => (item.ticker === ticker ? { ...item, note: previousNote } : item))
+      );
+      setMessage(isTraditionalChinese ? '暫時無法移除註記。' : 'Unable to remove note right now.');
     } finally {
       setActionLoading(null);
     }
   }
 
   useEffect(() => {
-    fetchWatchlist();
-  }, [fetchWatchlist]);
+    setHasLoaded(false);
+  }, [USER_ID, session?.access_token]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (hasLoaded) {
+        return;
+      }
+
+      let isActive = true;
+
+      fetchWatchlist().finally(() => {
+        if (isActive) {
+          setHasLoaded(true);
+        }
+      });
+
+      return () => {
+        isActive = false;
+      };
+    }, [fetchWatchlist, hasLoaded])
+  );
 
   const openStock = useCallback(
     (ticker: string) => {
@@ -498,6 +847,68 @@ export default function WatchlistScreen({ navigation }: any) {
     return items.filter((item) => (item.bookmark_color || 'blue') === activeColorFilter);
   }, [activeColorFilter, items]);
 
+  const pendingQuoteCount = useMemo(
+    () =>
+      filteredItems.filter((item) => {
+        const quote = quotes[item.ticker];
+        return (
+          !quote ||
+          typeof quote.price !== 'number' ||
+          Number.isNaN(quote.price)
+        );
+      }).length,
+    [filteredItems, quotes]
+  );
+
+  const watchlistInsights = useMemo(() => {
+    const insightPool = filteredItems
+      .map((item) => {
+        const changePercent = quotes[item.ticker]?.changePercent;
+
+        return typeof changePercent === 'number' && !Number.isNaN(changePercent)
+          ? { item, changePercent }
+          : null;
+      })
+      .filter((entry): entry is { item: WatchlistItem; changePercent: number } =>
+        Boolean(entry)
+      );
+
+    if (insightPool.length < 2) {
+      return [] as WatchlistInsight[];
+    }
+
+    const strongest = insightPool.reduce((best, current) =>
+      current.changePercent > best.changePercent ? current : best
+    );
+    const weakest = insightPool.reduce((best, current) =>
+      current.changePercent < best.changePercent ? current : best
+    );
+    const notable = insightPool.reduce((best, current) =>
+      Math.abs(current.changePercent) > Math.abs(best.changePercent) ? current : best
+    );
+
+    return [
+      {
+        key: `strongest-${strongest.item.ticker}`,
+        label: isTraditionalChinese ? '今日最強' : 'Strongest today',
+        ticker: strongest.item.ticker,
+        changePercent: strongest.changePercent,
+      },
+      {
+        key: `weakest-${weakest.item.ticker}`,
+        label: isTraditionalChinese ? '今日最弱' : 'Weakest today',
+        ticker: weakest.item.ticker,
+        changePercent: weakest.changePercent,
+      },
+      {
+        key: `notable-${notable.item.ticker}`,
+        label: isTraditionalChinese ? '明顯變動' : 'Notable move',
+        ticker: notable.item.ticker,
+        changePercent: notable.changePercent,
+      },
+    ];
+  }, [filteredItems, isTraditionalChinese, quotes]);
+
   const renderItem = useCallback(
     ({ item }: { item: WatchlistItem }) => (
       <WatchlistRow
@@ -508,16 +919,30 @@ export default function WatchlistScreen({ navigation }: any) {
         isTraditionalChinese={isTraditionalChinese}
         quoteLoading={quotesLoading}
         removeLoading={
-          actionLoading === `remove-${item.ticker}` || actionLoading === `color-${item.ticker}`
+          actionLoading === `remove-${item.ticker}` ||
+          actionLoading === `color-${item.ticker}` ||
+          actionLoading === `tag-${item.ticker}` ||
+          actionLoading === `note-${item.ticker}`
         }
+        noteActionLoading={actionLoading === `note-${item.ticker}`}
         collapsed={collapsedRows}
         isColorPickerOpen={openColorPickerTicker === item.ticker}
+        isTagEditorOpen={openTagEditorTicker === item.ticker}
         onOpen={openStock}
         onRemove={removeTicker}
-        onToggleColorPicker={(ticker) =>
-          setOpenColorPickerTicker((current) => (current === ticker ? null : ticker))
-        }
+        onOpenNoteEditor={openNoteEditor}
+        onToggleColorPicker={(ticker) => {
+          closeNoteEditor();
+          setOpenTagEditorTicker(null);
+          setOpenColorPickerTicker((current) => (current === ticker ? null : ticker));
+        }}
+        onToggleTagEditor={(ticker) => {
+          closeNoteEditor();
+          setOpenColorPickerTicker(null);
+          setOpenTagEditorTicker((current) => (current === ticker ? null : ticker));
+        }}
         onSelectBookmarkColor={selectBookmarkColor}
+        onToggleTag={togglePresetTag}
       />
     ),
     [
@@ -526,10 +951,14 @@ export default function WatchlistScreen({ navigation }: any) {
       collapsedRows,
       isTraditionalChinese,
       openColorPickerTicker,
+      openTagEditorTicker,
       openStock,
       quotes,
       quotesLoading,
+      removeTicker,
+      selectBookmarkColor,
       theme,
+      togglePresetTag,
     ]
   );
 
@@ -556,8 +985,8 @@ export default function WatchlistScreen({ navigation }: any) {
             </Text>
             <Text style={[styles.headerSubtitle, { color: theme.subtext }]}>
               {isTraditionalChinese
-                ? '把你儲存的股票想法集中在同一個地方。'
-                : 'Your saved stock ideas in one simple place.'}
+                ? '把你存下的股票想法放在一起。'
+                : 'Keep your saved stock ideas in one place.'}
             </Text>
           </View>
 
@@ -591,17 +1020,17 @@ export default function WatchlistScreen({ navigation }: any) {
             </Text>
             <Text style={[styles.headerSubtitle, { color: theme.subtext }]}>
               {isTraditionalChinese
-                ? '方便重看和理解的已儲存股票想法。'
-                : 'Saved stock ideas that are easy to revisit and explain.'}
+                ? '把你存下的股票想法集中起來，方便回看。'
+                : 'Saved stock ideas that are easy to revisit.'}
             </Text>
           </View>
 
           <Pressable
             style={[
               styles.refreshButton,
-              { backgroundColor: theme.background, borderColor: theme.border },
+              { backgroundColor: settingsLikeSurface(theme), borderColor: theme.border },
             ]}
-            onPress={() => fetchWatchlist({ refresh: true })}
+            onPress={handleRefresh}
           >
             <Text style={[styles.refreshButtonText, { color: accentColorHex }]}>
               {isTraditionalChinese ? '重新整理' : 'Refresh'}
@@ -615,10 +1044,68 @@ export default function WatchlistScreen({ navigation }: any) {
           </Text>
           {lastUpdatedAt ? (
             <Text style={[styles.headerMetaText, { color: theme.subtext }]}>
-              Updated {lastUpdatedAt}
+              {isTraditionalChinese ? `最近更新 ${lastUpdatedAt}` : `Updated ${lastUpdatedAt}`}
             </Text>
           ) : null}
         </View>
+
+        {pendingQuoteCount > 0 ? (
+          <Text style={[styles.quoteStatusText, { color: theme.subtext }]}>
+            {isTraditionalChinese
+              ? '部分價格正在背景更新。'
+              : 'Some prices are updating in the background.'}
+          </Text>
+        ) : null}
+
+        {watchlistInsights.length ? (
+          <View
+            style={[
+              styles.insightsCard,
+              { backgroundColor: theme.background, borderColor: theme.border },
+            ]}
+          >
+            <View style={styles.insightsTitleRow}>
+              <Text style={[styles.insightsTitle, { color: theme.text }]}>
+                {isTraditionalChinese ? '根據你的觀察清單' : 'Based on your watchlist'}
+              </Text>
+              <HelpIconButton onPress={() => setHelpKey('watchlistInsights')} />
+            </View>
+
+            {watchlistInsights.map((insight, index) => {
+              const positive = insight.changePercent >= 0;
+
+              return (
+                <Pressable
+                  key={insight.key}
+                  style={({ pressed }) => [
+                    styles.insightRow,
+                    {
+                      borderBottomColor:
+                        index === watchlistInsights.length - 1 ? 'transparent' : theme.border,
+                    },
+                    pressed && styles.cardPressed,
+                  ]}
+                  onPress={() => openStock(insight.ticker)}
+                >
+                  <Text style={[styles.insightLabel, { color: theme.subtext }]}>
+                    {insight.label}
+                  </Text>
+                  <View style={styles.insightRight}>
+                    <Text style={[styles.insightTicker, { color: theme.text }]}>{insight.ticker}</Text>
+                    <Text
+                      style={[
+                        styles.insightChange,
+                        { color: positive ? '#16a34a' : '#ef4444' },
+                      ]}
+                    >
+                      {formatChange(insight.changePercent)}
+                    </Text>
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : null}
 
         <View style={styles.filterRow}>
           {[
@@ -660,7 +1147,7 @@ export default function WatchlistScreen({ navigation }: any) {
           <Pressable
             style={[
               styles.headerToggleButton,
-              { backgroundColor: theme.background, borderColor: theme.border },
+              { backgroundColor: settingsLikeSurface(theme), borderColor: theme.border },
             ]}
             onPress={() => setCollapsedRows((current) => !current)}
           >
@@ -706,8 +1193,8 @@ export default function WatchlistScreen({ navigation }: any) {
             </Text>
             <Text style={[styles.emptySubtitle, { color: theme.subtext }]}>
               {isTraditionalChinese
-                ? '可從搜尋、發掘或股票詳情頁儲存股票，建立自己的想法清單。'
-                : 'Start saving stocks from Search, Discover, or a stock detail page to build your own idea list.'}
+                ? '可從搜尋、發掘頁或股票詳情頁開始儲存股票。'
+                : 'Save stocks from Search, Discover, or a stock detail page.'}
             </Text>
 
             <View style={styles.emptyActions}>
@@ -747,7 +1234,7 @@ export default function WatchlistScreen({ navigation }: any) {
         data={filteredItems}
         keyExtractor={(item) => item.id}
         renderItem={renderItem}
-        onRefresh={() => fetchWatchlist({ refresh: true })}
+        onRefresh={handleRefresh}
         refreshing={refreshing}
         ListHeaderComponent={header}
         ListFooterComponent={<View style={{ height: Math.max(insets.bottom, 20) + 18 }} />}
@@ -767,15 +1254,105 @@ export default function WatchlistScreen({ navigation }: any) {
               </Text>
               <Text style={[styles.emptyFilterSubtitle, { color: theme.subtext }]}>
                 {isTraditionalChinese
-                  ? '請嘗試其他書籤篩選，或更改股票的書籤顏色。'
-                  : 'Try a different bookmark filter or change a stock’s bookmark color.'}
+                  ? '試試其他顏色，或先更改股票的書籤顏色。'
+                  : 'Try another color, or change a stock’s bookmark.'}
               </Text>
             </View>
           </View>
         }
       />
+
+      <HelpModal
+        visible={!!helpKey}
+        title={selectedHelpContent.title}
+        description={selectedHelpContent.lines}
+        onClose={() => setHelpKey(null)}
+      />
+
+      <Modal
+        visible={!!editingNoteTicker}
+        transparent
+        animationType="fade"
+        onRequestClose={closeNoteEditor}
+      >
+        <Pressable style={styles.modalBackdrop} onPress={closeNoteEditor}>
+          <Pressable
+            style={[
+              styles.noteModalCard,
+              { backgroundColor: theme.card, borderColor: theme.border },
+            ]}
+            onPress={(event) => event.stopPropagation()}
+          >
+            <Text style={[styles.noteModalTitle, { color: theme.text }]}>
+              {items.find((item) => item.ticker === editingNoteTicker)?.note
+                ? isTraditionalChinese
+                  ? '編輯註記'
+                  : 'Edit note'
+                : isTraditionalChinese
+                ? '加入註記'
+                : 'Add note'}
+            </Text>
+            <Text style={[styles.noteModalHelper, { color: theme.subtext }]}>
+              {isTraditionalChinese ? '我為何儲存這隻股票' : 'Why I saved this'}
+            </Text>
+
+            <TextInput
+              value={noteDraft}
+              onChangeText={setNoteDraft}
+              placeholder={isTraditionalChinese ? '例如：AI 領導者、等待財報、長線觀察' : 'For example: AI leader, waiting for earnings, long-term hold'}
+              placeholderTextColor={theme.subtext}
+              multiline
+              maxLength={220}
+              style={[
+                styles.noteInput,
+                {
+                  backgroundColor: theme.background,
+                  borderColor: theme.border,
+                  color: theme.text,
+                },
+              ]}
+              textAlignVertical="top"
+            />
+
+            <View style={styles.noteModalFooter}>
+              <Pressable
+                style={[
+                  styles.modalSecondaryButton,
+                  { backgroundColor: settingsLikeSurface(theme), borderColor: theme.border },
+                ]}
+                onPress={closeNoteEditor}
+              >
+                <Text style={[styles.modalSecondaryButtonText, { color: theme.text }]}>
+                  {isTraditionalChinese ? '取消' : 'Cancel'}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                style={[styles.modalPrimaryButton, { backgroundColor: accentColorHex }]}
+                onPress={saveNoteForTicker}
+              >
+                <Text style={styles.modalPrimaryButtonText}>
+                  {isTraditionalChinese ? '儲存註記' : 'Save note'}
+                </Text>
+              </Pressable>
+            </View>
+
+            {items.find((item) => item.ticker === editingNoteTicker)?.note ? (
+              <Pressable style={styles.noteRemoveAction} onPress={removeNoteForTicker}>
+                <Text style={[styles.noteRemoveActionText, { color: theme.subtext }]}>
+                  {isTraditionalChinese ? '移除註記' : 'Remove note'}
+                </Text>
+              </Pressable>
+            ) : null}
+          </Pressable>
+        </Pressable>
+      </Modal>
     </View>
   );
+}
+
+function settingsLikeSurface(theme: any) {
+  return theme.background;
 }
 
 const styles = StyleSheet.create({
@@ -783,12 +1360,12 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   screenPadding: {
-    paddingHorizontal: 18,
+    paddingHorizontal: UI.screenPadding,
   },
   headerCard: {
-    borderRadius: 22,
-    padding: 20,
-    marginBottom: 16,
+    borderRadius: UI.cardRadiusLg,
+    padding: UI.cardPaddingLg,
+    marginBottom: 14,
     borderWidth: 1,
   },
   headerTopRow: {
@@ -809,41 +1386,92 @@ const styles = StyleSheet.create({
   headerMetaRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 12,
-    marginTop: 14,
+    gap: 10,
+    marginTop: 12,
   },
   headerActionsRow: {
-    marginTop: 14,
+    marginTop: 12,
   },
   headerMetaText: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '600',
+  },
+  quoteStatusText: {
+    marginTop: 8,
+    fontSize: 12,
+    lineHeight: 18,
+    fontWeight: '600',
+  },
+  insightsCard: {
+    marginTop: 12,
+    borderWidth: 1,
+    borderRadius: UI.cardRadiusMd,
+    paddingHorizontal: 13,
+    paddingVertical: 4,
+  },
+  insightsTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    marginTop: 7,
+    marginBottom: 4,
+  },
+  insightsTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  insightRow: {
+    minHeight: 40,
+    paddingVertical: 9,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  insightLabel: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  insightRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  insightTicker: {
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  insightChange: {
+    fontSize: 12,
+    fontWeight: '800',
   },
   headerToggleButton: {
     alignSelf: 'flex-start',
     borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    borderRadius: UI.smallButtonRadius,
+    paddingHorizontal: UI.smallButtonPaddingX,
+    paddingVertical: UI.smallButtonPaddingY,
   },
   headerToggleButtonText: {
-    fontSize: 13,
-    fontWeight: '800',
+    fontSize: UI.smallButtonTextSize,
+    fontWeight: UI.smallButtonTextWeight,
   },
   refreshButton: {
     borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    borderRadius: UI.smallButtonRadius,
+    paddingHorizontal: UI.smallButtonPaddingX,
+    paddingVertical: UI.smallButtonPaddingY,
   },
   refreshButtonText: {
-    fontSize: 13,
-    fontWeight: '800',
+    fontSize: UI.smallButtonTextSize,
+    fontWeight: UI.smallButtonTextWeight,
   },
   messageText: {
-    marginTop: 12,
-    fontSize: 13,
-    lineHeight: 19,
+    marginTop: 10,
+    fontSize: 12,
+    lineHeight: 18,
   },
   filterRow: {
     flexDirection: 'row',
@@ -853,26 +1481,30 @@ const styles = StyleSheet.create({
   },
   filterChip: {
     borderWidth: 1,
-    borderRadius: 999,
+    borderRadius: UI.chipRadius,
     paddingHorizontal: 12,
     paddingVertical: 8,
   },
   filterChipText: {
     fontSize: 12,
-    fontWeight: '800',
+    fontWeight: UI.chipTextWeight,
   },
   rowWrap: {
-    marginBottom: 12,
+    marginBottom: 10,
+  },
+  cardPressed: {
+    opacity: 0.88,
   },
   rowCard: {
     flexDirection: 'row',
     borderWidth: 1,
-    borderRadius: 18,
-    marginHorizontal: 18,
-    padding: 14,
+    borderRadius: UI.cardRadiusMd,
+    marginHorizontal: UI.screenPadding,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
   },
   loadingRowCard: {
-    minHeight: 112,
+    minHeight: 104,
   },
   bookmarkButton: {
     width: 34,
@@ -887,12 +1519,12 @@ const styles = StyleSheet.create({
   colorPickerRow: {
     flexDirection: 'row',
     gap: 10,
-    marginHorizontal: 18,
+    marginHorizontal: UI.screenPadding,
     marginTop: -2,
     paddingHorizontal: 14,
     paddingVertical: 12,
     borderWidth: 1,
-    borderRadius: 16,
+    borderRadius: UI.cardRadiusSm,
   },
   colorDot: {
     width: 22,
@@ -912,7 +1544,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-start',
-    gap: 12,
+    gap: 10,
   },
   identityBlock: {
     flex: 1,
@@ -923,69 +1555,122 @@ const styles = StyleSheet.create({
     minWidth: 88,
   },
   tickerText: {
-    fontSize: 20,
+    fontSize: 19,
     fontWeight: '800',
   },
   companyText: {
-    marginTop: 4,
-    fontSize: 13,
-    lineHeight: 18,
+    marginTop: 3,
+    fontSize: 12,
+    lineHeight: 17,
   },
   priceText: {
-    fontSize: 18,
+    fontSize: 17,
     fontWeight: '800',
   },
   changeText: {
-    marginTop: 5,
-    fontSize: 13,
+    marginTop: 4,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  delayedText: {
+    marginTop: 3,
+    fontSize: 10,
     fontWeight: '700',
   },
   rowBottom: {
-    marginTop: 14,
+    marginTop: 10,
+  },
+  rowActions: {
+    marginTop: 10,
+    paddingTop: 10,
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    gap: 12,
+    gap: 8,
+    flexWrap: 'wrap',
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
   metaWrap: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 8,
+    gap: 6,
     flex: 1,
   },
-  tagPill: {
+  metaPill: {
     borderWidth: 1,
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    borderRadius: UI.chipRadius,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
   },
-  tagText: {
-    fontSize: 12,
-    fontWeight: '800',
+  metaPillText: {
+    fontSize: 11,
+    fontWeight: '700',
   },
   trendPill: {
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    borderRadius: UI.chipRadius,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
   },
   trendText: {
-    fontSize: 12,
-    fontWeight: '800',
+    fontSize: 11,
+    fontWeight: '700',
   },
   unavailableText: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '600',
-    paddingVertical: 6,
+    paddingVertical: 5,
+  },
+  noteText: {
+    marginTop: 8,
+    fontSize: 11,
+    lineHeight: 16,
   },
   removeButton: {
     borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    borderRadius: UI.smallButtonRadius,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  secondaryRowButton: {
+    borderWidth: 1,
+    borderRadius: UI.smallButtonRadius,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  secondaryRowButtonText: {
+    fontSize: 11,
+    fontWeight: '700',
   },
   removeButtonText: {
-    fontSize: 12,
-    fontWeight: '800',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  tagEditorRow: {
+    marginHorizontal: UI.screenPadding,
+    marginTop: -2,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderWidth: 1,
+    borderRadius: UI.cardRadiusSm,
+  },
+  tagEditorTitle: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  tagEditorWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 8,
+  },
+  tagEditorChip: {
+    borderWidth: 1,
+    borderRadius: UI.chipRadius,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  tagEditorChipText: {
+    fontSize: 11,
+    fontWeight: '700',
   },
   centerHint: {
     flexDirection: 'row',
@@ -995,7 +1680,7 @@ const styles = StyleSheet.create({
   },
   centerHintText: {
     marginLeft: 8,
-    fontSize: 13,
+    fontSize: 12,
   },
   skeletonLine: {
     height: 12,
@@ -1006,8 +1691,8 @@ const styles = StyleSheet.create({
     borderRadius: 999,
   },
   emptyCard: {
-    borderRadius: 22,
-    padding: 22,
+    borderRadius: UI.cardRadiusLg,
+    padding: UI.cardPaddingLg + 2,
     borderWidth: 1,
   },
   emptyTitle: {
@@ -1015,9 +1700,9 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   emptySubtitle: {
-    marginTop: 10,
-    fontSize: 14,
-    lineHeight: 21,
+    marginTop: 8,
+    fontSize: 13,
+    lineHeight: 20,
   },
   emptyActions: {
     flexDirection: 'row',
@@ -1026,7 +1711,7 @@ const styles = StyleSheet.create({
     marginTop: 20,
   },
   primaryAction: {
-    borderRadius: 16,
+    borderRadius: UI.cardRadiusSm,
     paddingHorizontal: 16,
     paddingVertical: 13,
   },
@@ -1036,7 +1721,7 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   secondaryAction: {
-    borderRadius: 16,
+    borderRadius: UI.cardRadiusSm,
     paddingHorizontal: 16,
     paddingVertical: 13,
     borderWidth: 1,
@@ -1046,8 +1731,8 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   emptyFilterCard: {
-    borderRadius: 18,
-    padding: 18,
+    borderRadius: UI.cardRadiusMd,
+    padding: UI.cardPaddingMd,
     borderWidth: 1,
   },
   emptyFilterTitle: {
@@ -1056,7 +1741,71 @@ const styles = StyleSheet.create({
   },
   emptyFilterSubtitle: {
     marginTop: 8,
+    fontSize: 13,
+    lineHeight: 20,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.34)',
+    justifyContent: 'center',
+    paddingHorizontal: UI.screenPadding,
+  },
+  noteModalCard: {
+    borderWidth: 1,
+    borderRadius: UI.modalRadius,
+    padding: UI.cardPaddingLg,
+  },
+  noteModalTitle: {
+    fontSize: 20,
+    fontWeight: '800',
+  },
+  noteModalHelper: {
+    marginTop: 6,
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  noteInput: {
+    marginTop: 14,
+    minHeight: 110,
+    borderWidth: 1,
+    borderRadius: UI.cardRadiusSm,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
     fontSize: 14,
-    lineHeight: 21,
+    lineHeight: 20,
+  },
+  noteModalFooter: {
+    marginTop: 16,
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 10,
+  },
+  modalSecondaryButton: {
+    borderWidth: 1,
+    borderRadius: UI.smallButtonRadius,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+  },
+  modalSecondaryButtonText: {
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  modalPrimaryButton: {
+    borderRadius: UI.smallButtonRadius,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+  },
+  modalPrimaryButtonText: {
+    color: '#ffffff',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  noteRemoveAction: {
+    marginTop: 14,
+    alignSelf: 'flex-start',
+  },
+  noteRemoveActionText: {
+    fontSize: 13,
+    fontWeight: '700',
   },
 });

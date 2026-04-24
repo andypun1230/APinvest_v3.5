@@ -10,10 +10,10 @@ type FinnhubRequestOptions = {
 };
 
 if (!FINNHUB_API_KEY) {
-  console.error('❌ FINNHUB_API_KEY is NOT set');
+  console.error('FINNHUB_API_KEY is not set');
   throw new Error('FINNHUB_API_KEY environment variable not set');
 } else {
-  console.log('✅ FINNHUB_API_KEY loaded:', FINNHUB_API_KEY.slice(0, 6) + '****');
+  console.log('FINNHUB_API_KEY loaded');
 }
 
 export async function finnhubRequest(
@@ -47,7 +47,7 @@ export async function finnhubRequestDetailed(
     endpoint,
     timeoutMs,
     retries,
-    url: url.toString(),
+    symbol: params.symbol || null,
   });
 
   try {

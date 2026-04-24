@@ -1,10 +1,14 @@
 import { API_BASE_URL } from '../config';
 import React, { useEffect, useMemo, useState } from 'react';
+import HelpIconButton from '../components/HelpIconButton';
+import HelpModal from '../components/HelpModal';
+import WhyItMattersCard, { WhyItMattersBlock } from '../components/WhyItMattersCard';
 import { useAppSettings } from '../context/SettingsContext';
+import { getHelpContent, HelpContentKey } from '../lib/helpContent';
 import {
   ActivityIndicator,
-  Alert,
   Linking,
+  Modal,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -15,6 +19,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import axios from 'axios';
+import { UI } from '../styles/uiTokens';
 
 type IndexMovement = {
   name: string;
@@ -46,19 +51,53 @@ type ThemeRanking = {
 
 type NewsHeadline = {
   headline: string;
+  originalHeadline?: string;
+  translated?: boolean;
   source: string;
   url: string;
   datetime: number | string | null;
 };
 
-type Overview = {
+type MarketSummaryResponse = {
   marketPulse: string;
   indexMovements: IndexMovement[];
-  sectorRankings: SectorRanking[];
-  topThemes: ThemeRanking[];
-  newsHeadlines: NewsHeadline[];
   partial?: boolean;
   updatedAt?: string;
+};
+
+type RankingResponse<T> = {
+  items: T[];
+  partial?: boolean;
+  updatedAt?: string;
+};
+
+type NewsResponse = {
+  items: NewsHeadline[];
+  partial?: boolean;
+  updatedAt?: string;
+};
+
+const whatsNewV35 = {
+  en: [
+    'Clearer stock explanations',
+    'New Search: Most Active & Movers',
+    'Faster loading across the app',
+    'Watchlist notes + smoother refresh',
+    'Bigger, easier-to-read Chat',
+    'Better Discover insights',
+    'New help buttons for each section',
+    'Notifications Center added',
+  ],
+  zh: [
+    '更清晰的股票解釋',
+    '全新搜尋：最活躍 & 最大變動',
+    '整體載入速度更快',
+    '觀察清單支援筆記＋更順暢更新',
+    '聊天畫面更大、更易閱讀',
+    '探索頁內容更清晰',
+    '新增各區塊說明按鈕',
+    '新增通知中心',
+  ],
 };
 
 function formatSignedPercent(value: number) {
@@ -88,18 +127,93 @@ function formatPublishedAt(value: number | string | null) {
   });
 }
 
+function buildMarketWhyBlock(
+  marketSummary: MarketSummaryResponse | null,
+  sectorRankings: SectorRanking[],
+  topThemes: ThemeRanking[],
+  isTraditionalChinese: boolean
+): WhyItMattersBlock | null {
+  if (!marketSummary && !sectorRankings.length && !topThemes.length) {
+    return null;
+  }
+
+  const topSector = sectorRankings?.[0];
+  const topTheme = topThemes?.[0];
+  const marketPulse = marketSummary?.marketPulse || 'Cautious';
+
+  if (isTraditionalChinese) {
+    const pulseHeadline =
+      marketPulse === 'Safe'
+        ? '市場今天較願意承擔風險'
+        : marketPulse === 'Bad'
+        ? '市場今天偏向保守'
+        : '市場今天保持審慎';
+
+    return {
+      headline: pulseHeadline,
+      whyItMatters: topSector
+        ? `${topSector.name} 是今天的領先方向，常會帶動整體氣氛。`
+        : '今天先看板塊強弱和動能變化。',
+      whyNow: topTheme
+        ? `${topTheme.name} 正在吸引注意，所以資金流向更值得看。`
+        : '市場現在正看板塊強弱和動能。',
+      whatToWatch: topSector
+        ? `留意 ${topSector.name} 是否續強，以及其他板塊會否跟上。`
+        : '留意是否有更多板塊一起轉強或轉弱。',
+      riskNote:
+        marketPulse === 'Bad'
+          ? '如果只靠少數方向撐市，市況可能比看起來更弱。'
+          : '若焦點只集中在少數熱門方向，短線波動仍可能加大。',
+    };
+  }
+
+  const pulseHeadline =
+    marketPulse === 'Safe'
+      ? 'Risk appetite looks healthier today'
+      : marketPulse === 'Bad'
+      ? 'The market looks more defensive today'
+      : 'The market is staying cautious today';
+
+  return {
+    headline: pulseHeadline,
+    whyItMatters: topSector
+      ? `${topSector.name} is leading today, and sector strength often shapes the broader mood.`
+      : 'Sector strength and momentum are setting the tone today.',
+    whyNow: topTheme
+      ? `${topTheme.name} is getting attention now, so leadership matters more.`
+      : 'The market is focused on sector strength and momentum.',
+    whatToWatch: topSector
+      ? `Watch whether ${topSector.name} keeps leading and whether other sectors join in.`
+      : 'Watch whether more parts of the market start moving together.',
+    riskNote:
+      marketPulse === 'Bad'
+        ? 'If only a few areas are holding up, the market can look steadier than it is.'
+        : 'If attention stays crowded in only a few hot areas, short-term moves can get choppy.',
+  };
+}
+
 export default function HomeScreen({ navigation }: any) {
-  const [overview, setOverview] = useState<Overview | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [marketSummary, setMarketSummary] = useState<MarketSummaryResponse | null>(null);
+  const [sectorRankings, setSectorRankings] = useState<SectorRanking[]>([]);
+  const [topThemes, setTopThemes] = useState<ThemeRanking[]>([]);
+  const [newsHeadlines, setNewsHeadlines] = useState<NewsHeadline[]>([]);
+  const [summaryLoading, setSummaryLoading] = useState(true);
+  const [rankingsLoading, setRankingsLoading] = useState(false);
+  const [newsLoading, setNewsLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const { theme, accentColorHex, settings, isTraditionalChinese, t } = useAppSettings();
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+  const [rankingsError, setRankingsError] = useState<string | null>(null);
+  const [newsError, setNewsError] = useState<string | null>(null);
+  const [helpKey, setHelpKey] = useState<HelpContentKey | null>(null);
+  const [notificationsVisible, setNotificationsVisible] = useState(false);
+  const [disclaimerVisible, setDisclaimerVisible] = useState(false);
+  const { theme, accentColorHex, settings, language, isTraditionalChinese, t } = useAppSettings();
   const insets = useSafeAreaInsets();
 
   const accentSoft = useMemo(() => `${accentColorHex}14`, [accentColorHex]);
   const accentBorder = useMemo(() => `${accentColorHex}2A`, [accentColorHex]);
   const pulseTone = useMemo(() => {
-    switch (overview?.marketPulse) {
+    switch (marketSummary?.marketPulse) {
       case 'Safe':
         return {
           label: isTraditionalChinese ? '安全' : 'Safe',
@@ -109,8 +223,8 @@ export default function HomeScreen({ navigation }: any) {
           badgeBackground: '#dcfce7',
           subtitle:
             isTraditionalChinese
-              ? '今日市場風險偏好較健康，廣度較穩定，波動亦較溫和。'
-              : 'Risk appetite looks healthy today, with steadier breadth and calmer volatility.',
+              ? '今日風險偏好較健康，廣度較穩，波動也較溫和。'
+              : 'Risk appetite looks healthy today, with steadier breadth and calmer moves.',
         };
       case 'Bad':
         return {
@@ -121,8 +235,8 @@ export default function HomeScreen({ navigation }: any) {
           badgeBackground: '#fee2e2',
           subtitle:
             isTraditionalChinese
-              ? '今日市況偏弱，宜更審慎挑選標的並控制風險。'
-              : 'Conditions look weak today, so it may help to stay selective and keep risk tighter.',
+              ? '今日市況偏弱，選股要更審慎。'
+              : 'Conditions look weak today, so it helps to stay selective.',
         };
       default:
         return {
@@ -133,11 +247,11 @@ export default function HomeScreen({ navigation }: any) {
           badgeBackground: '#fef3c7',
           subtitle:
             isTraditionalChinese
-              ? '今日市場偏向審慎，因此領漲方向和市場廣度比平常更重要。'
-              : 'The market is acting cautiously today, so leadership and breadth matter more than usual.',
+              ? '今日市場偏審慎，因此領漲方向和廣度更重要。'
+              : 'The market is acting cautiously today, so leadership and breadth matter more.',
         };
     }
-  }, [isTraditionalChinese, overview?.marketPulse]);
+  }, [isTraditionalChinese, marketSummary?.marketPulse]);
   const headerSurface = useMemo(
     () => ({
       backgroundColor: settings.darkMode ? theme.card : pulseTone.backgroundColor,
@@ -147,31 +261,112 @@ export default function HomeScreen({ navigation }: any) {
     }),
     [pulseTone.backgroundColor, pulseTone.borderColor, settings.darkMode, theme.background, theme.border, theme.card]
   );
+  const marketWhyBlock = useMemo(
+    () => buildMarketWhyBlock(marketSummary, sectorRankings, topThemes, isTraditionalChinese),
+    [marketSummary, sectorRankings, topThemes, isTraditionalChinese]
+  );
+  const marketWhyPreview = useMemo(
+    () =>
+      isTraditionalChinese
+        ? '市場現在正看板塊強弱和動能。'
+        : 'The market is focused on sector strength and momentum.',
+    [isTraditionalChinese]
+  );
+  const selectedHelpContent = useMemo(
+    () => getHelpContent(helpKey, language),
+    [helpKey, language]
+  );
 
-  async function fetchHomeData(isRefreshing = false, signal?: AbortSignal) {
+  async function fetchMarketSummary(signal?: AbortSignal) {
     try {
-      if (isRefreshing) {
-        setRefreshing(true);
-      } else {
-        setLoading(true);
-      }
-
-      setError(null);
-      const res = await axios.get<Overview>(`${API_BASE_URL}/api/stocks/market-overview`, {
+      setSummaryLoading(true);
+      setSummaryError(null);
+      const res = await axios.get<MarketSummaryResponse>(`${API_BASE_URL}/api/stocks/market-summary`, {
         signal,
       });
-      setOverview(res.data);
+      setMarketSummary(res.data);
     } catch (err) {
       if (signal?.aborted) {
         return;
       }
       console.warn(err);
-      setError('Unable to load the home screen right now. Please try again.');
+      setSummaryError(isTraditionalChinese ? '暫時無法載入市場概覽。' : 'Unable to load market summary right now.');
     } finally {
       if (!signal?.aborted) {
-        setLoading(false);
-        setRefreshing(false);
+        setSummaryLoading(false);
       }
+    }
+  }
+
+  async function fetchRankings(signal?: AbortSignal) {
+    try {
+      setRankingsLoading(true);
+      setRankingsError(null);
+      const [sectorRes, themeRes] = await Promise.all([
+        axios.get<RankingResponse<SectorRanking>>(`${API_BASE_URL}/api/stocks/top-sectors`, {
+          signal,
+        }),
+        axios.get<RankingResponse<ThemeRanking>>(`${API_BASE_URL}/api/stocks/theme-rankings`, {
+          signal,
+        }),
+      ]);
+
+      setSectorRankings(Array.isArray(sectorRes.data?.items) ? sectorRes.data.items.slice(0, 5) : []);
+      setTopThemes(Array.isArray(themeRes.data?.items) ? themeRes.data.items.slice(0, 5) : []);
+    } catch (err) {
+      if (signal?.aborted) {
+        return;
+      }
+      console.warn(err);
+      setRankingsError(isTraditionalChinese ? '暫時無法載入板塊和主題。' : 'Unable to load sectors and themes right now.');
+    } finally {
+      if (!signal?.aborted) {
+        setRankingsLoading(false);
+      }
+    }
+  }
+
+  async function fetchHomeNews(signal?: AbortSignal) {
+    try {
+      setNewsLoading(true);
+      setNewsError(null);
+      const res = await axios.get<NewsResponse>(`${API_BASE_URL}/api/stocks/home-news`, {
+        params: { language },
+        signal,
+      });
+      setNewsHeadlines(Array.isArray(res.data?.items) ? res.data.items : []);
+    } catch (err) {
+      if (signal?.aborted) {
+        return;
+      }
+      console.warn(err);
+      setNewsError(isTraditionalChinese ? '暫時無法載入新聞標題。' : 'Unable to load headlines right now.');
+    } finally {
+      if (!signal?.aborted) {
+        setNewsLoading(false);
+      }
+    }
+  }
+
+  async function fetchHomeData(isRefreshing = false, signal?: AbortSignal) {
+    if (isRefreshing) {
+      setRefreshing(true);
+    }
+
+    await fetchMarketSummary(signal);
+    if (signal?.aborted) {
+      return;
+    }
+
+    await fetchRankings(signal);
+    if (signal?.aborted) {
+      return;
+    }
+
+    await fetchHomeNews(signal);
+
+    if (!signal?.aborted && isRefreshing) {
+      setRefreshing(false);
     }
   }
 
@@ -179,7 +374,7 @@ export default function HomeScreen({ navigation }: any) {
     const controller = new AbortController();
     fetchHomeData(false, controller.signal);
     return () => controller.abort();
-  }, []);
+  }, [language]);
 
   function openTab(tabName: 'Search' | 'Discover' | 'Chat') {
     navigation.getParent()?.navigate(tabName);
@@ -200,8 +395,16 @@ export default function HomeScreen({ navigation }: any) {
     navigation.navigate('Profile');
   }
 
+  function handleOpenSettings() {
+    navigation.navigate('Settings');
+  }
+
   function handleOpenNotifications() {
-    Alert.alert(t('notifications'), t('notificationCenterSoon'));
+    setNotificationsVisible(true);
+  }
+
+  function handleOpenDisclaimer() {
+    setDisclaimerVisible(true);
   }
 
   async function handleOpenHeadline(url: string) {
@@ -216,60 +419,8 @@ export default function HomeScreen({ navigation }: any) {
     }
   }
 
-  if (loading) {
-    return (
-      <View
-        style={[
-          styles.centerState,
-          {
-            backgroundColor: theme.background,
-            paddingTop: Math.max(insets.top, 20),
-            paddingBottom: Math.max(insets.bottom, 24),
-          },
-        ]}
-      >
-        <ActivityIndicator size="large" color={accentColorHex} />
-        <Text style={[styles.stateTitle, { color: theme.text }]}>
-          {isTraditionalChinese ? '正在載入主頁...' : 'Loading Home...'}
-        </Text>
-        <Text style={[styles.stateText, { color: theme.subtext }]}>
-          {isTraditionalChinese
-            ? '正在取得今日市場概覽、板塊、主題和新聞。'
-            : 'Pulling today&apos;s market overview, sectors, themes, and headlines.'}
-        </Text>
-      </View>
-    );
-  }
-
-  if (error || !overview) {
-    return (
-      <View
-        style={[
-          styles.centerState,
-          {
-            backgroundColor: theme.background,
-            paddingTop: Math.max(insets.top, 20),
-            paddingBottom: Math.max(insets.bottom, 24),
-          },
-        ]}
-      >
-        <Text style={[styles.stateTitle, { color: theme.text }]}>
-          {isTraditionalChinese ? '暫時無法載入主頁' : 'Home screen unavailable'}
-        </Text>
-        <Text style={[styles.stateText, { color: theme.subtext }]}>
-          {error || (isTraditionalChinese ? '暫時未有資料。' : 'No data available yet.')}
-        </Text>
-        <Pressable
-          style={[styles.retryButton, { backgroundColor: accentColorHex }]}
-          onPress={() => fetchHomeData()}
-        >
-          <Text style={styles.retryButtonText}>{t('tryAgain')}</Text>
-        </Pressable>
-      </View>
-    );
-  }
-
   return (
+    <>
     <ScrollView
       style={[styles.container, { backgroundColor: theme.background }]}
       contentContainerStyle={[
@@ -331,6 +482,30 @@ export default function HomeScreen({ navigation }: any) {
                   borderColor: headerSurface.iconBorderColor,
                 },
               ]}
+              onPress={handleOpenDisclaimer}
+            >
+              <Ionicons name="alert-circle-outline" size={20} color={theme.text} />
+            </Pressable>
+            <Pressable
+              style={[
+                styles.headerIconButton,
+                {
+                  backgroundColor: headerSurface.iconBackgroundColor,
+                  borderColor: headerSurface.iconBorderColor,
+                },
+              ]}
+              onPress={handleOpenSettings}
+            >
+              <Ionicons name="settings-outline" size={20} color={theme.text} />
+            </Pressable>
+            <Pressable
+              style={[
+                styles.headerIconButton,
+                {
+                  backgroundColor: headerSurface.iconBackgroundColor,
+                  borderColor: headerSurface.iconBorderColor,
+                },
+              ]}
               onPress={handleOpenProfile}
             >
               <Ionicons name="person-circle-outline" size={22} color={theme.text} />
@@ -348,14 +523,56 @@ export default function HomeScreen({ navigation }: any) {
         </View>
       </View>
 
+      {marketWhyBlock ? (
+        <WhyItMattersCard
+          block={marketWhyBlock}
+          titleOverride={isTraditionalChinese ? '為何今天重要' : 'Why today matters'}
+          previewTextOverride={marketWhyPreview}
+          sectionLabelsOverride={{
+            whyItMatters: isTraditionalChinese ? '為何今天重要' : 'Why today matters',
+            whyNow: isTraditionalChinese ? '為何是現在' : 'Why now',
+            whatToWatch: isTraditionalChinese ? '可以觀察什麼' : 'What to watch',
+            riskNote: isTraditionalChinese ? '主要風險' : 'Main risk',
+            close: isTraditionalChinese ? '關閉' : 'Close',
+          }}
+          theme={theme}
+          accentColorHex={accentColorHex}
+          isTraditionalChinese={isTraditionalChinese}
+        />
+      ) : (
+        <View
+          style={[
+            styles.loadingCard,
+            {
+              backgroundColor: theme.card,
+              borderColor: theme.border,
+            },
+          ]}
+        >
+          <Text style={[styles.loadingCardTitle, { color: theme.text }]}>
+            {isTraditionalChinese ? '為何今天重要' : 'Why today matters'}
+          </Text>
+          <Text style={[styles.loadingCardText, { color: theme.subtext }]}>
+            {summaryLoading
+              ? isTraditionalChinese
+                ? '正在準備今日市場畫面...'
+                : 'Preparing today’s market view...'
+              : summaryError || (isTraditionalChinese ? '暫時未能提供今天重點。' : 'Today’s market context is unavailable right now.')}
+          </Text>
+        </View>
+      )}
+
       <View style={styles.sectionHeader}>
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>
-          {isTraditionalChinese ? '市場概覽' : 'Market overview'}
-        </Text>
+        <View style={styles.sectionTitleRow}>
+          <Text style={[styles.sectionTitle, { color: theme.text }]}>
+            {isTraditionalChinese ? '市場概覽' : 'Market overview'}
+          </Text>
+          <HelpIconButton onPress={() => setHelpKey('marketOverview')} />
+        </View>
         <Text style={[styles.sectionSubtitle, { color: theme.subtext }]}>
           {isTraditionalChinese
-            ? '三大指數加上 VIX，以快速卡片方式顯示。'
-            : 'Three major indices plus VIX, shown as quick read cards.'}
+            ? '三大指數加上 VIX，一眼看清大市方向。'
+            : 'Three major indices plus VIX, shown in quick cards.'}
         </Text>
       </View>
 
@@ -364,7 +581,7 @@ export default function HomeScreen({ navigation }: any) {
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={styles.horizontalCardRow}
       >
-        {overview.indexMovements.map((item) => {
+        {marketSummary?.indexMovements?.length ? marketSummary.indexMovements.map((item) => {
           const positive = item.inverseColor ? item.changePercent <= 0 : item.changePercent >= 0;
           const toneColor = positive ? '#15803d' : '#b91c1c';
           const cardTint = positive ? '#dcfce7' : '#fee2e2';
@@ -402,8 +619,30 @@ export default function HomeScreen({ navigation }: any) {
               </Text>
             </View>
           );
-        })}
+        }) : Array.from({ length: 4 }, (_, index) => (
+          <View
+            key={`summary-placeholder-${index}`}
+            style={[
+              styles.indexCard,
+              styles.placeholderCard,
+              {
+                backgroundColor: theme.card,
+                borderColor: theme.border,
+              },
+            ]}
+          >
+            <View style={[styles.placeholderLine, { backgroundColor: theme.border, width: 60 }]} />
+            <View style={[styles.placeholderLine, { backgroundColor: theme.border, width: 46, marginTop: 8 }]} />
+            <View style={[styles.placeholderLine, { backgroundColor: theme.border, width: 74, marginTop: 18 }]} />
+            <View style={[styles.placeholderLine, { backgroundColor: theme.border, width: 56, marginTop: 8 }]} />
+          </View>
+        ))}
       </ScrollView>
+      {summaryError && !marketSummary ? (
+        <Text style={[styles.sectionStatusText, { color: theme.subtext }]}>
+          {summaryError}
+        </Text>
+      ) : null}
 
       <View
         style={[
@@ -415,27 +654,30 @@ export default function HomeScreen({ navigation }: any) {
         ]}
       >
         <View style={styles.sectionHeaderCompact}>
-          <Text style={[styles.sectionTitle, { color: theme.text }]}>
-            {isTraditionalChinese ? '今日熱門板塊' : 'Top sectors today'}
-          </Text>
+          <View style={styles.sectionTitleRow}>
+            <Text style={[styles.sectionTitle, { color: theme.text }]}>
+              {isTraditionalChinese ? '今日熱門板塊' : 'Top sectors today'}
+            </Text>
+            <HelpIconButton onPress={() => setHelpKey('sectors')} />
+          </View>
           <Text style={[styles.sectionSubtitle, { color: theme.subtext }]}>
             {isTraditionalChinese
-              ? '按精選股票組合的表現、市場廣度、領先股票和穩定性排序。'
-              : 'Ranked from curated baskets using performance, breadth, leaders, and stability.'}
+              ? '按整體表現、廣度和領先股排序。'
+              : 'Ranked by overall performance, breadth, and leaders.'}
           </Text>
         </View>
 
-        {overview.sectorRankings.slice(0, 5).map((sector, index) => {
+        {sectorRankings.length ? sectorRankings.map((sector, index) => {
           const positive = sector.changePercent >= 0;
 
           return (
             <Pressable
-              key={sector.name}
+              key={`${sector.name}-${index}`}
               style={({ pressed }) => [
                 styles.sectorRow,
                 {
                   borderBottomColor:
-                    index === overview.sectorRankings.slice(0, 5).length - 1
+                    index === sectorRankings.length - 1
                       ? 'transparent'
                       : theme.border,
                 },
@@ -473,13 +715,41 @@ export default function HomeScreen({ navigation }: any) {
               </View>
             </Pressable>
           );
-        })}
+        }) : rankingsLoading ? (
+          Array.from({ length: 3 }, (_, index) => (
+            <View
+              key={`sector-placeholder-${index}`}
+              style={[
+                styles.sectorRow,
+                {
+                  borderBottomColor: index === 2 ? 'transparent' : theme.border,
+                },
+              ]}
+            >
+              <View style={styles.sectorRankBlock}>
+                <View style={[styles.rankBadge, { backgroundColor: theme.border }]} />
+              </View>
+              <View style={styles.sectorBody}>
+                <View style={[styles.placeholderLine, { backgroundColor: theme.border, width: 120 }]} />
+                <View style={[styles.placeholderLine, { backgroundColor: theme.border, width: 180, marginTop: 10 }]} />
+              </View>
+            </View>
+          ))
+        ) : (
+          <Text style={[styles.emptySectionText, { color: theme.subtext }]}>
+            {rankingsError ||
+              (isTraditionalChinese ? '目前沒有板塊資料。' : 'No sector data right now.')}
+          </Text>
+        )}
       </View>
 
       <View style={styles.sectionHeader}>
-        <Text style={[styles.sectionTitle, { color: theme.text }]}>
-          {isTraditionalChinese ? '熱門主題' : 'Top themes'}
-        </Text>
+        <View style={styles.sectionTitleRow}>
+          <Text style={[styles.sectionTitle, { color: theme.text }]}>
+            {isTraditionalChinese ? '熱門主題' : 'Top themes'}
+          </Text>
+          <HelpIconButton onPress={() => setHelpKey('topThemes')} />
+        </View>
         <Text style={[styles.sectionSubtitle, { color: theme.subtext }]}>
           {isTraditionalChinese
             ? '經過篩選、避免過度重疊且較適合新手理解的主題。'
@@ -492,12 +762,12 @@ export default function HomeScreen({ navigation }: any) {
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={styles.horizontalCardRow}
       >
-        {overview.topThemes.map((themeItem) => {
+        {topThemes.length ? topThemes.map((themeItem, index) => {
           const positive = themeItem.changePercent >= 0;
 
           return (
             <Pressable
-              key={themeItem.name}
+              key={`${themeItem.name}-${index}`}
               style={({ pressed }) => [
                 styles.themeCard,
                 {
@@ -528,7 +798,41 @@ export default function HomeScreen({ navigation }: any) {
               </Text>
             </Pressable>
           );
-        })}
+        }) : rankingsLoading ? (
+          Array.from({ length: 3 }, (_, index) => (
+            <View
+              key={`theme-placeholder-${index}`}
+              style={[
+                styles.themeCard,
+                styles.placeholderCard,
+                {
+                  backgroundColor: theme.card,
+                  borderColor: theme.border,
+                },
+              ]}
+            >
+              <View style={[styles.placeholderLine, { backgroundColor: theme.border, width: 120 }]} />
+              <View style={[styles.placeholderLine, { backgroundColor: theme.border, width: 72, marginTop: 12 }]} />
+              <View style={[styles.placeholderLine, { backgroundColor: theme.border, width: 170, marginTop: 22 }]} />
+            </View>
+          ))
+        ) : (
+          <View
+            style={[
+              styles.themeCard,
+              styles.placeholderCard,
+              {
+                backgroundColor: theme.card,
+                borderColor: theme.border,
+              },
+            ]}
+          >
+            <Text style={[styles.emptySectionText, { color: theme.subtext }]}>
+              {rankingsError ||
+                (isTraditionalChinese ? '目前沒有主題資料。' : 'No theme data right now.')}
+            </Text>
+          </View>
+        )}
       </ScrollView>
 
       <View
@@ -551,10 +855,10 @@ export default function HomeScreen({ navigation }: any) {
           </Text>
         </View>
 
-        {overview.newsHeadlines.length > 0 ? (
-          overview.newsHeadlines.map((item, index) => (
+        {newsHeadlines.length > 0 ? (
+          newsHeadlines.map((item, index) => (
             <Pressable
-              key={`${item.headline}-${index}`}
+              key={`${item.headline}-${item.source}-${String(item.datetime ?? index)}`}
               style={({ pressed }) => [
                 styles.newsHeadlineCard,
                 {
@@ -574,9 +878,28 @@ export default function HomeScreen({ navigation }: any) {
               </Text>
             </Pressable>
           ))
+        ) : newsLoading ? (
+          Array.from({ length: 3 }, (_, index) => (
+            <View
+              key={`news-placeholder-${index}`}
+              style={[
+                styles.newsHeadlineCard,
+                styles.placeholderCard,
+                {
+                  backgroundColor: theme.background,
+                  borderColor: theme.border,
+                },
+              ]}
+            >
+              <View style={[styles.placeholderLine, { backgroundColor: theme.border, width: '92%' }]} />
+              <View style={[styles.placeholderLine, { backgroundColor: theme.border, width: '50%', marginTop: 12 }]} />
+              <View style={[styles.placeholderLine, { backgroundColor: theme.border, width: '36%', marginTop: 12 }]} />
+            </View>
+          ))
         ) : (
           <Text style={[styles.emptySectionText, { color: theme.subtext }]}>
-            {isTraditionalChinese ? '目前沒有可用的市場新聞標題。' : 'No market headlines available right now.'}
+            {newsError ||
+              (isTraditionalChinese ? '目前沒有市場新聞。' : 'No market headlines right now.')}
           </Text>
         )}
       </View>
@@ -640,7 +963,122 @@ export default function HomeScreen({ navigation }: any) {
           </Text>
         </Pressable>
       </View>
+
+      <HelpModal
+        visible={!!helpKey}
+        title={selectedHelpContent.title}
+        description={selectedHelpContent.lines}
+        onClose={() => setHelpKey(null)}
+      />
     </ScrollView>
+
+    <Modal
+      visible={notificationsVisible}
+      transparent
+      animationType="fade"
+      onRequestClose={() => setNotificationsVisible(false)}
+    >
+      <Pressable
+        style={styles.notificationBackdrop}
+        onPress={() => setNotificationsVisible(false)}
+      >
+        <Pressable
+          style={[
+            styles.notificationModalCard,
+            { backgroundColor: theme.card, borderColor: theme.border },
+          ]}
+          onPress={(event) => event.stopPropagation()}
+        >
+          <View style={styles.notificationHeaderRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.notificationTitle, { color: theme.text }]}>
+                {t('notifications')}
+              </Text>
+              <Text style={[styles.notificationSectionLabel, { color: theme.subtext }]}>
+                {isTraditionalChinese ? '應用程式更新' : 'App updates'}
+              </Text>
+            </View>
+
+            <Pressable
+              style={[
+                styles.notificationCloseButton,
+                { backgroundColor: theme.background, borderColor: theme.border },
+              ]}
+              onPress={() => setNotificationsVisible(false)}
+            >
+              <Ionicons name="close" size={18} color={theme.text} />
+            </Pressable>
+          </View>
+
+          <View
+            style={[
+              styles.notificationUpdateCard,
+              { backgroundColor: theme.background, borderColor: theme.border },
+            ]}
+          >
+            <Text style={[styles.notificationUpdateTitle, { color: theme.text }]}>
+              {isTraditionalChinese ? 'v3.5 最新更新' : 'What’s New in v3.5'}
+            </Text>
+
+            <View style={styles.notificationUpdateList}>
+              {(isTraditionalChinese ? whatsNewV35.zh : whatsNewV35.en).map((item, index) => (
+                <View key={`${index}-${item}`} style={styles.notificationUpdateRow}>
+                  <View style={[styles.notificationBullet, { backgroundColor: accentColorHex }]} />
+                  <Text style={[styles.notificationUpdateText, { color: theme.subtext }]}>
+                    {item}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          </View>
+        </Pressable>
+      </Pressable>
+    </Modal>
+
+    <Modal
+      visible={disclaimerVisible}
+      transparent
+      animationType="fade"
+      onRequestClose={() => setDisclaimerVisible(false)}
+    >
+      <Pressable
+        style={styles.notificationBackdrop}
+        onPress={() => setDisclaimerVisible(false)}
+      >
+        <Pressable
+          style={[
+            styles.notificationModalCard,
+            { backgroundColor: theme.card, borderColor: theme.border },
+          ]}
+          onPress={(event) => event.stopPropagation()}
+        >
+          <View style={styles.notificationHeaderRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.notificationTitle, { color: theme.text }]}>
+                {isTraditionalChinese ? '免責聲明' : 'Disclaimer'}
+              </Text>
+            </View>
+
+            <Pressable
+              style={[
+                styles.notificationCloseButton,
+                { backgroundColor: theme.background, borderColor: theme.border },
+              ]}
+              onPress={() => setDisclaimerVisible(false)}
+            >
+              <Ionicons name="close" size={18} color={theme.text} />
+            </Pressable>
+          </View>
+
+          <Text style={[styles.disclaimerText, { color: theme.subtext }]}>
+            {isTraditionalChinese
+              ? '本應用程式為新手設計，僅供教育用途，並不提供任何投資建議或買賣訊號。所有數據可能存在延遲或不準確情況，並不保證即時或完整。過往表現並不代表未來結果。請在投資前自行進行研究。'
+              : 'This app is designed for beginners and is for educational purposes only. It does not provide trading advice or buy/sell signals. Data may be delayed or inaccurate and is not guaranteed to be up to date. Past performance does not indicate future results. Please conduct your own research before making any investment decisions.'}
+          </Text>
+        </Pressable>
+      </Pressable>
+    </Modal>
+    </>
   );
 }
 
@@ -649,7 +1087,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   contentContainer: {
-    paddingHorizontal: 18,
+    paddingHorizontal: UI.screenPadding,
   },
   centerState: {
     flex: 1,
@@ -669,10 +1107,10 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   retryButton: {
-    marginTop: 18,
+    marginTop: UI.sectionGap,
     paddingHorizontal: 18,
     paddingVertical: 12,
-    borderRadius: 14,
+    borderRadius: UI.cardRadiusSm,
   },
   retryButtonText: {
     color: '#ffffff',
@@ -681,8 +1119,8 @@ const styles = StyleSheet.create({
   },
   headerShell: {
     borderWidth: 1,
-    borderRadius: 28,
-    padding: 20,
+    borderRadius: UI.heroRadius,
+    padding: UI.cardPaddingLg,
     marginBottom: 24,
   },
   headerRow: {
@@ -708,9 +1146,9 @@ const styles = StyleSheet.create({
   headerPulseBadge: {
     alignSelf: 'flex-start',
     marginTop: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 999,
+    paddingHorizontal: UI.chipPaddingX,
+    paddingVertical: UI.chipPaddingY,
+    borderRadius: UI.chipRadius,
   },
   headerPulseBadgeText: {
     fontSize: 12,
@@ -736,43 +1174,76 @@ const styles = StyleSheet.create({
   headerIconButton: {
     width: 44,
     height: 44,
-    borderRadius: 14,
+    borderRadius: UI.cardRadiusSm,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   sectionHeader: {
-    marginBottom: 12,
+    marginBottom: UI.sectionHeaderGap,
   },
   sectionHeaderCompact: {
-    marginBottom: 10,
+    marginBottom: UI.sectionHeaderCompactGap,
+  },
+  sectionTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   sectionTitle: {
-    fontSize: 22,
+    fontSize: UI.sectionTitleSize,
     fontWeight: '800',
   },
   sectionSubtitle: {
     marginTop: 4,
-    fontSize: 13,
-    lineHeight: 18,
+    fontSize: UI.sectionSubtitleSize,
+    lineHeight: UI.sectionSubtitleLineHeight,
   },
   sectionCard: {
-    borderRadius: 24,
+    borderRadius: UI.modalRadius,
     borderWidth: 1,
-    padding: 18,
-    marginBottom: 18,
+    padding: UI.cardPaddingMd,
+    marginBottom: UI.sectionGap,
+  },
+  loadingCard: {
+    borderRadius: UI.cardRadiusMd,
+    borderWidth: 1,
+    padding: UI.cardPaddingMd,
+    marginBottom: UI.sectionGap,
+  },
+  loadingCardTitle: {
+    fontSize: UI.sectionTitleSize,
+    fontWeight: '800',
+  },
+  loadingCardText: {
+    marginTop: 8,
+    fontSize: UI.helperTextSize,
+    lineHeight: UI.helperTextLineHeight,
+  },
+  sectionStatusText: {
+    marginTop: -8,
+    marginBottom: UI.sectionGap,
+    fontSize: UI.helperTextSize,
+    lineHeight: UI.helperTextLineHeight,
   },
   horizontalCardRow: {
     paddingBottom: 6,
     paddingRight: 6,
     gap: 12,
   },
+  placeholderCard: {
+    overflow: 'hidden',
+  },
+  placeholderLine: {
+    height: 12,
+    borderRadius: 999,
+  },
   indexCard: {
     width: 172,
-    borderRadius: 22,
+    borderRadius: UI.cardRadiusLg,
     borderWidth: 1,
-    padding: 18,
-    marginBottom: 18,
+    padding: UI.cardPaddingMd,
+    marginBottom: UI.sectionGap,
   },
   indexTrendIcon: {
     width: 30,
@@ -815,7 +1286,7 @@ const styles = StyleSheet.create({
   rankBadge: {
     minWidth: 34,
     height: 34,
-    borderRadius: 12,
+    borderRadius: UI.smallButtonRadius,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -858,10 +1329,10 @@ const styles = StyleSheet.create({
   },
   themeCard: {
     width: 220,
-    borderRadius: 22,
+    borderRadius: UI.cardRadiusLg,
     borderWidth: 1,
-    padding: 18,
-    marginBottom: 18,
+    padding: UI.cardPaddingMd,
+    marginBottom: UI.sectionGap,
   },
   themeCardTopRow: {
     flexDirection: 'row',
@@ -896,8 +1367,8 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   newsHeadlineCard: {
-    borderRadius: 18,
-    padding: 16,
+    borderRadius: UI.cardRadiusMd,
+    padding: UI.cardPaddingSm,
     marginBottom: 12,
     borderWidth: 1,
   },
@@ -920,10 +1391,10 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   actionButton: {
-    borderRadius: 18,
+    borderRadius: UI.cardRadiusMd,
     borderWidth: 1,
-    paddingVertical: 16,
-    paddingHorizontal: 16,
+    paddingVertical: 15,
+    paddingHorizontal: UI.cardPaddingSm,
     marginBottom: 12,
   },
   actionButtonText: {
@@ -933,5 +1404,76 @@ const styles = StyleSheet.create({
   cardPressed: {
     opacity: 0.88,
     transform: [{ scale: 0.99 }],
+  },
+  notificationBackdrop: {
+    flex: 1,
+    justifyContent: 'center',
+    backgroundColor: 'rgba(15, 23, 42, 0.42)',
+    paddingHorizontal: UI.screenPadding,
+  },
+  notificationModalCard: {
+    borderWidth: 1,
+    borderRadius: UI.modalRadius,
+    padding: UI.cardPaddingLg,
+  },
+  notificationHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+  },
+  notificationTitle: {
+    fontSize: 22,
+    fontWeight: '800',
+  },
+  notificationSectionLabel: {
+    marginTop: 4,
+    fontSize: 12,
+    fontWeight: '800',
+    textTransform: 'uppercase',
+  },
+  notificationCloseButton: {
+    width: 34,
+    height: 34,
+    borderRadius: UI.smallButtonRadius,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  notificationUpdateCard: {
+    marginTop: 16,
+    borderWidth: 1,
+    borderRadius: UI.cardRadiusMd,
+    padding: UI.cardPaddingMd,
+  },
+  notificationUpdateTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+  },
+  notificationUpdateList: {
+    marginTop: 12,
+    gap: 8,
+  },
+  notificationUpdateRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 9,
+  },
+  notificationBullet: {
+    width: 6,
+    height: 6,
+    borderRadius: 999,
+    marginTop: 7,
+  },
+  notificationUpdateText: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: '600',
+  },
+  disclaimerText: {
+    marginTop: 16,
+    fontSize: 14,
+    lineHeight: 21,
+    fontWeight: '600',
   },
 });

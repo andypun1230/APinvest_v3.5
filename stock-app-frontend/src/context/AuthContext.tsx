@@ -7,21 +7,34 @@ import React, {
 } from 'react';
 import type {
   AuthChangeEvent,
+  AuthError,
   Session,
   User,
 } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 
+type AuthActionError = {
+  error?: boolean;
+  code?: string;
+  status?: number;
+  message?: string;
+};
+
 type AuthContextType = {
   user: User | null;
   session: Session | null;
   loading: boolean;
-  signIn: (email: string, password: string) => Promise<{ error?: string }>;
-  signUp: (email: string, password: string) => Promise<{ error?: string }>;
+  signIn: (email: string, password: string) => Promise<AuthActionError>;
+  signUp: (email: string, password: string) => Promise<AuthActionError>;
   signOut: () => Promise<void>;
 };
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
+
+function getAuthLogMessage(error: unknown) {
+  const anyError = error as any;
+  return String(anyError?.code || anyError?.message || 'unknown');
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
@@ -38,7 +51,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const { data, error } = await supabase.auth.getSession();
 
         if (error) {
-          console.error('getSession error:', error);
+          console.warn('getSession failed:', getAuthLogMessage(error));
         }
 
         if (!mounted) return;
@@ -46,7 +59,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setSession(data?.session ?? null);
         setUser(data?.session?.user ?? null);
       } catch (err) {
-        console.error('getSession exception:', err);
+        console.warn('getSession exception:', getAuthLogMessage(err));
 
         if (!mounted) return;
 
@@ -82,45 +95,116 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  function toAuthActionError(error: AuthError | Error | null | undefined): AuthActionError {
+    if (!error) {
+      return {};
+    }
+
+    const anyError = error as any;
+    const status = typeof anyError.status === 'number' ? anyError.status : undefined;
+    return {
+      error: true,
+      message: typeof error.message === 'string' ? error.message : 'Auth request failed',
+      code: typeof anyError.code === 'string' ? anyError.code : undefined,
+      status,
+    };
+  }
+
+  function isInvalidCredentialsError(error: AuthError | Error | null | undefined) {
+    if (!error) {
+      return false;
+    }
+
+    const anyError = error as any;
+    const message = String(error.message || '').toLowerCase();
+    const name = String(anyError.name || '').toLowerCase();
+    const code = String(anyError.code || '').toLowerCase();
+
+    return (
+      anyError.status === 400 ||
+      code.includes('invalid_credentials') ||
+      message.includes('invalid login credentials') ||
+      message.includes('invalid login') ||
+      message.includes('wrong password') ||
+      name.includes('authapierror')
+    );
+  }
+
   const signIn = async (
     email: string,
     password: string
-  ): Promise<{ error?: string }> => {
-    const { error } = await supabase.auth.signInWithPassword({
-      email,
-      password,
-    });
+  ): Promise<AuthActionError> => {
+    try {
+      const { error } = await supabase.auth.signInWithPassword({
+        email,
+        password,
+      });
 
-    if (error) {
-      console.error('signIn error:', error);
-      return { error: error.message };
+      if (error) {
+        console.warn('signIn failed:', getAuthLogMessage(error));
+        if (isInvalidCredentialsError(error)) {
+          return {
+            error: true,
+            code: 'invalid_credentials',
+            status: (error as any).status,
+            message: error.message,
+          };
+        }
+
+        return toAuthActionError(error);
+      }
+
+      return {};
+    } catch (error) {
+      console.warn('signIn exception:', getAuthLogMessage(error));
+      if (isInvalidCredentialsError(error as Error)) {
+        return {
+          error: true,
+          code: 'invalid_credentials',
+          status: (error as any)?.status,
+          message: (error as Error).message,
+        };
+      }
+
+      return toAuthActionError(error as Error);
     }
-
-    return {};
   };
 
   const signUp = async (
     email: string,
     password: string
-  ): Promise<{ error?: string }> => {
-    const { error } = await supabase.auth.signUp({
-      email,
-      password,
-    });
+  ): Promise<AuthActionError> => {
+    try {
+      const { data, error } = await supabase.auth.signUp({
+        email,
+        password,
+      });
 
-    if (error) {
-      console.error('signUp error:', error);
-      return { error: error.message };
+      if (error) {
+        console.warn('signUp failed:', getAuthLogMessage(error));
+        return toAuthActionError(error);
+      }
+
+      if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+        return {
+          error: true,
+          code: 'email_exists',
+          message: 'Email already exists',
+        };
+      }
+
+      return {};
+    } catch (error) {
+      console.warn('signUp exception:', getAuthLogMessage(error));
+      return toAuthActionError(error as Error);
     }
-
-    return {};
   };
 
   const signOut = async (): Promise<void> => {
     const { error } = await supabase.auth.signOut();
 
     if (error) {
-      console.error('signOut error:', error);
+      console.warn('signOut failed:', getAuthLogMessage(error));
     }
   };
 

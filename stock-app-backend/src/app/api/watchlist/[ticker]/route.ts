@@ -36,18 +36,32 @@ export async function PATCH(
     const user = await getUserFromAuthHeader(request);
     const { ticker } = await params;
     const body = await request.json();
-    const { bookmarkColor } = body;
+    const { bookmarkColor, tags } = body;
+    const hasNote = Object.prototype.hasOwnProperty.call(body, 'note');
+    const note =
+      typeof body.note === 'string' && body.note.trim() ? body.note.trim().slice(0, 220) : null;
 
-    if (!bookmarkColor) {
+    if (!bookmarkColor && !Array.isArray(tags) && !hasNote) {
       return NextResponse.json(
-        { error: 'Missing bookmarkColor' },
+        { error: 'Missing bookmarkColor, tags, or note' },
         { status: 400 }
       );
     }
 
+    const updates: Record<string, any> = {};
+    if (bookmarkColor) {
+      updates.bookmark_color = bookmarkColor;
+    }
+    if (Array.isArray(tags)) {
+      updates.tags = tags.filter(Boolean);
+    }
+    if (hasNote) {
+      updates.note = note;
+    }
+
     const { data, error } = await supabaseAdmin
       .from('watchlist_items')
-      .update({ bookmark_color: bookmarkColor })
+      .update(updates)
       .eq('user_id', user.id)
       .eq('ticker', ticker.toUpperCase())
       .select()
