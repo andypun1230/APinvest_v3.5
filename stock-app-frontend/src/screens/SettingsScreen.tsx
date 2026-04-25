@@ -171,7 +171,7 @@ export default function SettingsScreen() {
           <Text style={[styles.versionLabel, { color: theme.text }]}>
             {isTraditionalChinese ? '應用版本' : 'App version'}
           </Text>
-          <Text style={[styles.versionValue, { color: theme.subtext }]}>3.5.0</Text>
+          <Text style={[styles.versionValue, { color: theme.subtext }]}>3.6.0</Text>
         </View>
 
         <View style={[styles.divider, { backgroundColor: theme.border }]} />

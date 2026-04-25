@@ -77,6 +77,17 @@ type NewsResponse = {
   updatedAt?: string;
 };
 
+const whatsNewV36 = {
+  en: [
+    'Fixed iOS login page freeze',
+    'Fixed iOS Discover tab glitching',
+  ],
+  zh: [
+    '修正 iOS 登入頁面卡住問題',
+    '修正 iOS 探索頁觸控和滑動異常',
+  ],
+};
+
 const whatsNewV35 = {
   en: [
     'Clearer stock explanations',
@@ -1017,12 +1028,34 @@ export default function HomeScreen({ navigation }: any) {
             ]}
           >
             <Text style={[styles.notificationUpdateTitle, { color: theme.text }]}>
+              {isTraditionalChinese ? 'v3.6 最新更新' : 'What’s New in v3.6'}
+            </Text>
+
+            <View style={styles.notificationUpdateList}>
+              {(isTraditionalChinese ? whatsNewV36.zh : whatsNewV36.en).map((item, index) => (
+                <View key={`${index}-${item}`} style={styles.notificationUpdateRow}>
+                  <View style={[styles.notificationBullet, { backgroundColor: accentColorHex }]} />
+                  <Text style={[styles.notificationUpdateText, { color: theme.subtext }]}>
+                    {item}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          </View>
+
+          <View
+            style={[
+              styles.notificationUpdateCard,
+              { backgroundColor: theme.background, borderColor: theme.border },
+            ]}
+          >
+            <Text style={[styles.notificationUpdateTitle, { color: theme.text }]}>
               {isTraditionalChinese ? 'v3.5 最新更新' : 'What’s New in v3.5'}
             </Text>
 
             <View style={styles.notificationUpdateList}>
               {(isTraditionalChinese ? whatsNewV35.zh : whatsNewV35.en).map((item, index) => (
-                <View key={`${index}-${item}`} style={styles.notificationUpdateRow}>
+                <View key={`v35-${index}-${item}`} style={styles.notificationUpdateRow}>
                   <View style={[styles.notificationBullet, { backgroundColor: accentColorHex }]} />
                   <Text style={[styles.notificationUpdateText, { color: theme.subtext }]}>
                     {item}

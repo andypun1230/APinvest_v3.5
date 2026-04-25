@@ -231,7 +231,7 @@ export default function ProfileScreen({ navigation }: any) {
           <Text style={[styles.infoLabel, { color: theme.subtext }]}>
             {isTraditionalChinese ? '版本' : 'Version'}
           </Text>
-          <Text style={[styles.infoValue, { color: theme.text }]}>version 3.5.0</Text>
+          <Text style={[styles.infoValue, { color: theme.text }]}>version 3.6.0</Text>
         </View>
       </SectionCard>
 

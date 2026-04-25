@@ -1,5 +1,5 @@
 import { API_BASE_URL } from '../config';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import HelpIconButton from '../components/HelpIconButton';
 import HelpModal from '../components/HelpModal';
 import WhyItMattersCard, { WhyItMattersBlock } from '../components/WhyItMattersCard';
@@ -49,10 +49,6 @@ type DiscoverDashboardResponse = {
 };
 
 type DiscoverThemeTone = 'top' | 'trending' | 'beginner';
-
-const AUTO_SCROLL_STEP_PX = 0.9;
-const AUTO_SCROLL_INTERVAL_MS = 40;
-const AUTO_SCROLL_RESUME_DELAY_MS = 2800;
 
 function formatSignedPercent(value: number) {
   return `${value >= 0 ? '+' : ''}${value.toFixed(2)}%`;
@@ -225,122 +221,6 @@ function buildDiscoverPreviewText(
     : `${themeItem.name} is easier to understand as a starting theme.`;
 }
 
-function useAutoHorizontalScroll(enabled: boolean) {
-  const scrollRef = useRef<ScrollView | null>(null);
-  const metricsRef = useRef({
-    contentWidth: 0,
-    containerWidth: 0,
-    offsetX: 0,
-    paused: false,
-    reachedEnd: false,
-  });
-  const resumeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const clearResumeTimeout = useCallback(() => {
-    if (resumeTimeoutRef.current) {
-      clearTimeout(resumeTimeoutRef.current);
-      resumeTimeoutRef.current = null;
-    }
-  }, []);
-
-  const scheduleResume = useCallback(() => {
-    clearResumeTimeout();
-    resumeTimeoutRef.current = setTimeout(() => {
-      const metrics = metricsRef.current;
-      const maxOffset = Math.max(0, metrics.contentWidth - metrics.containerWidth);
-
-      if (maxOffset > 0 && metrics.offsetX < maxOffset - 1) {
-        metrics.paused = false;
-        metrics.reachedEnd = false;
-      }
-    }, AUTO_SCROLL_RESUME_DELAY_MS);
-  }, [clearResumeTimeout]);
-
-  const pauseForInteraction = useCallback(() => {
-    const metrics = metricsRef.current;
-    metrics.paused = true;
-    scheduleResume();
-  }, [scheduleResume]);
-
-  useEffect(() => {
-    if (!enabled) {
-      return;
-    }
-
-    const interval = setInterval(() => {
-      const metrics = metricsRef.current;
-      const maxOffset = Math.max(0, metrics.contentWidth - metrics.containerWidth);
-
-      if (
-        metrics.paused ||
-        metrics.reachedEnd ||
-        maxOffset <= 0 ||
-        !scrollRef.current
-      ) {
-        return;
-      }
-
-      const nextOffset = Math.min(metrics.offsetX + AUTO_SCROLL_STEP_PX, maxOffset);
-      metrics.offsetX = nextOffset;
-      scrollRef.current.scrollTo({ x: nextOffset, animated: false });
-
-      if (nextOffset >= maxOffset - 1) {
-        metrics.reachedEnd = true;
-        metrics.paused = true;
-        clearResumeTimeout();
-      }
-    }, AUTO_SCROLL_INTERVAL_MS);
-
-    return () => {
-      clearInterval(interval);
-      clearResumeTimeout();
-    };
-  }, [clearResumeTimeout, enabled]);
-
-  const handleContentSizeChange = useCallback((width: number) => {
-    const metrics = metricsRef.current;
-    metrics.contentWidth = width;
-    metrics.reachedEnd = false;
-  }, []);
-
-  const handleLayout = useCallback((event: any) => {
-    const metrics = metricsRef.current;
-    metrics.containerWidth = event.nativeEvent.layout.width;
-    metrics.reachedEnd = false;
-  }, []);
-
-  const handleScroll = useCallback((event: any) => {
-    metricsRef.current.offsetX = event.nativeEvent.contentOffset.x;
-  }, []);
-
-  const handleTouchStart = useCallback(() => {
-    pauseForInteraction();
-  }, [pauseForInteraction]);
-
-  const handleScrollBeginDrag = useCallback(() => {
-    pauseForInteraction();
-  }, [pauseForInteraction]);
-
-  const handleScrollEndDrag = useCallback(() => {
-    scheduleResume();
-  }, [scheduleResume]);
-
-  const handleMomentumScrollEnd = useCallback(() => {
-    scheduleResume();
-  }, [scheduleResume]);
-
-  return {
-    scrollRef,
-    handleContentSizeChange,
-    handleLayout,
-    handleScroll,
-    handleTouchStart,
-    handleScrollBeginDrag,
-    handleScrollEndDrag,
-    handleMomentumScrollEnd,
-  };
-}
-
 export default function DiscoverScreen({ navigation }: any) {
   const { theme, accentColorHex, isTraditionalChinese, language } = useAppSettings();
   const insets = useSafeAreaInsets();
@@ -351,9 +231,6 @@ export default function DiscoverScreen({ navigation }: any) {
   const [expandedCategories, setExpandedCategories] = useState<string[]>(['Technology']);
   const [hasLoaded, setHasLoaded] = useState(false);
   const [helpKey, setHelpKey] = useState<HelpContentKey | null>(null);
-  const topThemesAutoScroll = useAutoHorizontalScroll(Boolean(dashboard?.topThemes?.length));
-  const trendingAutoScroll = useAutoHorizontalScroll(Boolean(dashboard?.trendingNow?.length));
-  const beginnerAutoScroll = useAutoHorizontalScroll(Boolean(dashboard?.beginnerPicks?.length));
 
   const accentSoft = useMemo(() => `${accentColorHex}14`, [accentColorHex]);
   const accentBorder = useMemo(() => `${accentColorHex}30`, [accentColorHex]);
@@ -624,6 +501,8 @@ export default function DiscoverScreen({ navigation }: any) {
         <RefreshControl refreshing={refreshing} onRefresh={() => fetchDashboard(true)} />
       }
       showsVerticalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled"
+      scrollEventThrottle={16}
     >
       <View
         style={[
@@ -662,17 +541,11 @@ export default function DiscoverScreen({ navigation }: any) {
       </View>
 
       <ScrollView
-        ref={topThemesAutoScroll.scrollRef}
         horizontal
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={styles.horizontalRow}
-        onContentSizeChange={topThemesAutoScroll.handleContentSizeChange}
-        onLayout={topThemesAutoScroll.handleLayout}
-        onScroll={topThemesAutoScroll.handleScroll}
-        onTouchStart={topThemesAutoScroll.handleTouchStart}
-        onScrollBeginDrag={topThemesAutoScroll.handleScrollBeginDrag}
-        onScrollEndDrag={topThemesAutoScroll.handleScrollEndDrag}
-        onMomentumScrollEnd={topThemesAutoScroll.handleMomentumScrollEnd}
+        directionalLockEnabled
+        keyboardShouldPersistTaps="handled"
         scrollEventThrottle={16}
       >
         {dashboard.topThemes.slice(0, 6).map((themeItem) => renderThemeCard(themeItem, 'top'))}
@@ -690,17 +563,11 @@ export default function DiscoverScreen({ navigation }: any) {
       </View>
 
       <ScrollView
-        ref={trendingAutoScroll.scrollRef}
         horizontal
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={styles.horizontalRow}
-        onContentSizeChange={trendingAutoScroll.handleContentSizeChange}
-        onLayout={trendingAutoScroll.handleLayout}
-        onScroll={trendingAutoScroll.handleScroll}
-        onTouchStart={trendingAutoScroll.handleTouchStart}
-        onScrollBeginDrag={trendingAutoScroll.handleScrollBeginDrag}
-        onScrollEndDrag={trendingAutoScroll.handleScrollEndDrag}
-        onMomentumScrollEnd={trendingAutoScroll.handleMomentumScrollEnd}
+        directionalLockEnabled
+        keyboardShouldPersistTaps="handled"
         scrollEventThrottle={16}
       >
         {dashboard.trendingNow.slice(0, 5).map((themeItem) => renderThemeCard(themeItem, 'trending'))}
@@ -721,17 +588,11 @@ export default function DiscoverScreen({ navigation }: any) {
       </View>
 
       <ScrollView
-        ref={beginnerAutoScroll.scrollRef}
         horizontal
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={styles.horizontalRow}
-        onContentSizeChange={beginnerAutoScroll.handleContentSizeChange}
-        onLayout={beginnerAutoScroll.handleLayout}
-        onScroll={beginnerAutoScroll.handleScroll}
-        onTouchStart={beginnerAutoScroll.handleTouchStart}
-        onScrollBeginDrag={beginnerAutoScroll.handleScrollBeginDrag}
-        onScrollEndDrag={beginnerAutoScroll.handleScrollEndDrag}
-        onMomentumScrollEnd={beginnerAutoScroll.handleMomentumScrollEnd}
+        directionalLockEnabled
+        keyboardShouldPersistTaps="handled"
         scrollEventThrottle={16}
       >
         {dashboard.beginnerPicks.map((themeItem) => (
@@ -818,6 +679,7 @@ export default function DiscoverScreen({ navigation }: any) {
               <Pressable
                 style={styles.categoryHeader}
                 onPress={() => toggleCategory(category.name)}
+                hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
               >
                 <View>
                   <Text style={[styles.categoryTitle, { color: theme.text }]}>{category.name}</Text>
@@ -1040,6 +902,7 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   categoryHeader: {
+    width: '100%',
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',

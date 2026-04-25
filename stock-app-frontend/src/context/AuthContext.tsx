@@ -11,7 +11,9 @@ import type {
   Session,
   User,
 } from '@supabase/supabase-js';
-import { supabase } from '../lib/supabase';
+import { hasSupabaseConfig, supabase } from '../lib/supabase';
+
+const AUTH_RESTORE_TIMEOUT_MS = 4_000;
 
 type AuthActionError = {
   error?: boolean;
@@ -36,6 +38,15 @@ function getAuthLogMessage(error: unknown) {
   return String(anyError?.code || anyError?.message || 'unknown');
 }
 
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) => {
+      setTimeout(() => reject(new Error(`${label} timed out`)), timeoutMs);
+    }),
+  ]);
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [user, setUser] = useState<User | null>(null);
@@ -48,7 +59,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         console.log('Initializing auth...');
 
-        const { data, error } = await supabase.auth.getSession();
+        if (!hasSupabaseConfig) {
+          console.warn('Auth restore skipped because Supabase env vars are not configured.');
+          if (!mounted) return;
+          setSession(null);
+          setUser(null);
+          return;
+        }
+
+        const { data, error } = await withTimeout(
+          supabase.auth.getSession(),
+          AUTH_RESTORE_TIMEOUT_MS,
+          'getSession'
+        );
 
         if (error) {
           console.warn('getSession failed:', getAuthLogMessage(error));
@@ -59,7 +82,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setSession(data?.session ?? null);
         setUser(data?.session?.user ?? null);
       } catch (err) {
-        console.warn('getSession exception:', getAuthLogMessage(err));
+        console.warn('getSession restore skipped:', getAuthLogMessage(err));
 
         if (!mounted) return;
 
@@ -134,6 +157,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     email: string,
     password: string
   ): Promise<AuthActionError> => {
+    if (!hasSupabaseConfig) {
+      return {
+        error: true,
+        code: 'supabase_config_missing',
+        message: 'Auth is not configured',
+      };
+    }
+
     try {
       const { error } = await supabase.auth.signInWithPassword({
         email,
@@ -174,6 +205,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     email: string,
     password: string
   ): Promise<AuthActionError> => {
+    if (!hasSupabaseConfig) {
+      return {
+        error: true,
+        code: 'supabase_config_missing',
+        message: 'Auth is not configured',
+      };
+    }
+
     try {
       const { data, error } = await supabase.auth.signUp({
         email,
@@ -201,6 +240,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const signOut = async (): Promise<void> => {
+    if (!hasSupabaseConfig) {
+      setSession(null);
+      setUser(null);
+      return;
+    }
+
     const { error } = await supabase.auth.signOut();
 
     if (error) {

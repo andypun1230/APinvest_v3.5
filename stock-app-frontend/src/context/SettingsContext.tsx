@@ -61,6 +61,7 @@ const accentMap: Record<string, string> = {
 const SettingsContext = createContext<SettingsContextType | undefined>(undefined);
 
 const STORAGE_KEY = 'app_settings';
+const SETTINGS_RESTORE_TIMEOUT_MS = 2_500;
 
 function normalizeLanguage(value?: string | null): AppLanguage {
   if (value === '繁體中文' || value === 'Chinese') {
@@ -68,6 +69,15 @@ function normalizeLanguage(value?: string | null): AppLanguage {
   }
 
   return 'English';
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) => {
+      setTimeout(() => reject(new Error(`${label} timed out`)), timeoutMs);
+    }),
+  ]);
 }
 
 export function SettingsProvider({ children }: { children: React.ReactNode }) {
@@ -79,7 +89,11 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
 
     async function loadSettings() {
       try {
-        const raw = await AsyncStorage.getItem(STORAGE_KEY);
+        const raw = await withTimeout(
+          AsyncStorage.getItem(STORAGE_KEY),
+          SETTINGS_RESTORE_TIMEOUT_MS,
+          'settings restore'
+        );
 
         if (!mounted) return;
 
@@ -92,7 +106,10 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
           });
         }
       } catch (e) {
-        console.warn('Failed to load settings', e);
+        console.warn('Settings restore skipped; using defaults.', e);
+        if (mounted) {
+          setSettings(DEFAULT_SETTINGS);
+        }
       } finally {
         if (mounted) {
           setLoading(false);

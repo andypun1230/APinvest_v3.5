@@ -1,8 +1,8 @@
 {
   "expo": {
-    "name": "APInvest",
+    "name": "APInvest: Beginners",
     "slug": "apinvest",
-    "version": "1.0.0",
+    "version": "3.6.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -12,7 +12,7 @@
       "backgroundColor": "#ffffff"
     },
     "ios": {
-      "buildNumber": "3",
+      "buildNumber": "11",
       "bundleIdentifier": "com.andypun.apinvest",
       "supportsTablet": true,
       "infoPlist": {

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Ionicons } from '@expo/vector-icons';
@@ -32,6 +32,7 @@ import { ChatProvider } from './src/context/ChatContext';
 
 const Tab = createMaterialTopTabNavigator();
 const HomeStack = createStackNavigator();
+const STARTUP_SAFETY_TIMEOUT_MS = 6_000;
 
 function CustomBottomTabBar({
   state,
@@ -276,6 +277,7 @@ function RootApp() {
   const { loading: authLoading, user } = useAuth();
   const { theme, settings, accentColorHex, loading: settingsLoading, isTraditionalChinese } = useAppSettings();
   const lastWarmupUserIdRef = useRef<string | null>(null);
+  const [startupGuardExpired, setStartupGuardExpired] = useState(false);
 
   useEffect(() => {
     if (!user?.id) {
@@ -292,6 +294,20 @@ function RootApp() {
     // Cheap fire-and-forget warmup request to reduce first real API cold-start impact.
     fetch(`${API_BASE_URL}/api/health`).catch(() => {});
   }, [user?.id]);
+
+  useEffect(() => {
+    if (!authLoading && !settingsLoading) {
+      setStartupGuardExpired(false);
+      return;
+    }
+
+    const timeout = setTimeout(() => {
+      console.warn('Startup restore exceeded safety timeout; rendering with safe defaults.');
+      setStartupGuardExpired(true);
+    }, STARTUP_SAFETY_TIMEOUT_MS);
+
+    return () => clearTimeout(timeout);
+  }, [authLoading, settingsLoading]);
 
   const navTheme = settings.darkMode
     ? {
@@ -319,7 +335,7 @@ function RootApp() {
         },
       };
 
-  if (authLoading || settingsLoading) {
+  if ((authLoading || settingsLoading) && !startupGuardExpired) {
     return (
       <View
         style={{
