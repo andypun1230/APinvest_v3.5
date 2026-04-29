@@ -216,8 +216,8 @@ export default function AuthScreen() {
       if (mode === 'signup') {
         showAuthMessage(
           isTraditionalChinese
-            ? '帳戶已建立。如需要確認，請檢查你的電郵。'
-            : 'Account created. Check your email if confirmation is required.'
+            ? '帳戶已建立。請到電郵確認帳戶，然後返回 APinvest 登入。'
+            : 'Account created. Please check your email to confirm your account, then return to APinvest and log in.'
         );
       }
     } catch (_error) {

@@ -10,8 +10,9 @@ import {
 } from '@react-navigation/native';
 import { createMaterialTopTabNavigator } from '@react-navigation/material-top-tabs';
 import { createStackNavigator } from '@react-navigation/stack';
-import { ActivityIndicator, Pressable, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, Platform, Pressable, StatusBar, Text, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import * as NavigationBar from 'expo-navigation-bar';
 
 import HomeScreen from './src/screens/HomeScreen';
 import SearchScreen from './src/screens/SearchScreen';
@@ -33,6 +34,57 @@ import { ChatProvider } from './src/context/ChatContext';
 const Tab = createMaterialTopTabNavigator();
 const HomeStack = createStackNavigator();
 const STARTUP_SAFETY_TIMEOUT_MS = 6_000;
+
+function useAndroidImmersiveMode() {
+  useEffect(() => {
+    if (Platform.OS !== 'android') {
+      return;
+    }
+
+    let hideTimeout: ReturnType<typeof setTimeout> | null = null;
+
+    const hideSystemBars = () => {
+      StatusBar.setHidden(true, 'fade');
+
+      NavigationBar.setBehaviorAsync('overlay-swipe')
+        .then(() => NavigationBar.setVisibilityAsync('hidden'))
+        .catch(() => {
+          console.warn('Unable to hide Android system navigation bar');
+        });
+    };
+
+    const scheduleHideSystemBars = () => {
+      if (hideTimeout) {
+        clearTimeout(hideTimeout);
+      }
+
+      hideTimeout = setTimeout(hideSystemBars, 250);
+    };
+
+    hideSystemBars();
+
+    const appStateSubscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        scheduleHideSystemBars();
+      }
+    });
+
+    const navigationBarSubscription = NavigationBar.addVisibilityListener(({ visibility }) => {
+      if (visibility === 'visible') {
+        scheduleHideSystemBars();
+      }
+    });
+
+    return () => {
+      if (hideTimeout) {
+        clearTimeout(hideTimeout);
+      }
+
+      appStateSubscription.remove();
+      navigationBarSubscription.remove();
+    };
+  }, []);
+}
 
 function CustomBottomTabBar({
   state,
@@ -278,6 +330,8 @@ function RootApp() {
   const { theme, settings, accentColorHex, loading: settingsLoading, isTraditionalChinese } = useAppSettings();
   const lastWarmupUserIdRef = useRef<string | null>(null);
   const [startupGuardExpired, setStartupGuardExpired] = useState(false);
+
+  useAndroidImmersiveMode();
 
   useEffect(() => {
     if (!user?.id) {

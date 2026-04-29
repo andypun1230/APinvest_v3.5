@@ -1,5 +1,5 @@
 import React from 'react';
-import { ScrollView, StyleSheet, Text, Pressable, View } from 'react-native';
+import { Linking, ScrollView, StyleSheet, Text, Pressable, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../context/AuthContext';
@@ -10,6 +10,23 @@ type QuickAction = {
   subtitle: string;
   icon: keyof typeof Ionicons.glyphMap;
   onPress: () => void;
+};
+
+const PRIVACY_POLICY_URL =
+  'https://www.notion.so/APInvest-Privacy-Policy-34d35c11d33e8089a02fe4bbaba8d901?source=copy_link';
+const ACCOUNT_DELETION_EMAIL = 'apinvest1230@gmail.com';
+const ACCOUNT_DELETION_MAILTO_URL = `mailto:${ACCOUNT_DELETION_EMAIL}?subject=APInvest%20Account%20Deletion%20Request&body=Please%20delete%20my%20APInvest%20account%20and%20all%20associated%20data.`;
+
+const openPrivacyPolicy = () => {
+  void Linking.openURL(PRIVACY_POLICY_URL).catch(() => {
+    console.warn('Unable to open privacy policy link');
+  });
+};
+
+const requestAccountDeletion = () => {
+  void Linking.openURL(ACCOUNT_DELETION_MAILTO_URL).catch(() => {
+    console.warn('Unable to open account deletion email');
+  });
 };
 
 function formatCreatedDate(value?: string | null) {
@@ -100,6 +117,25 @@ export default function ProfileScreen({ navigation }: any) {
       subtitle: isTraditionalChinese ? '提出適合新手的投資問題' : 'Ask beginner-friendly investing questions',
       icon: 'chatbubble-ellipses-outline',
       onPress: () => navigation.getParent()?.navigate('Chat'),
+    },
+  ];
+
+  const privacyActions: QuickAction[] = [
+    {
+      label: isTraditionalChinese ? '私隱政策' : 'Privacy Policy',
+      subtitle: isTraditionalChinese
+        ? '查看 APinvest 如何處理你的資料。'
+        : 'View how APinvest handles your data.',
+      icon: 'document-text-outline',
+      onPress: openPrivacyPolicy,
+    },
+    {
+      label: isTraditionalChinese ? '要求刪除帳戶' : 'Request Account Deletion',
+      subtitle: isTraditionalChinese
+        ? '要求刪除你的帳戶和已儲存資料。'
+        : 'Request deletion of your account and saved data.',
+      icon: 'mail-outline',
+      onPress: requestAccountDeletion,
     },
   ];
 
@@ -216,6 +252,33 @@ export default function ProfileScreen({ navigation }: any) {
         </Pressable>
       </SectionCard>
 
+      <SectionCard theme={theme} title={isTraditionalChinese ? '私隱與帳戶' : 'Privacy & Account'}>
+        {privacyActions.map((item, index) => (
+          <Pressable
+            key={`${item.label}-${index}`}
+            style={[
+              styles.actionRow,
+              {
+                borderTopWidth: index === 0 ? 0 : 1,
+                borderTopColor: theme.border,
+              },
+            ]}
+            onPress={item.onPress}
+          >
+            <View style={[styles.actionIconWrap, { backgroundColor: `${accentColorHex}18` }]}>
+              <Ionicons name={item.icon} size={18} color={accentColorHex} />
+            </View>
+            <View style={styles.actionCopy}>
+              <Text style={[styles.actionLabel, { color: theme.text }]}>{item.label}</Text>
+              <Text style={[styles.actionSubtitle, { color: theme.subtext }]}>
+                {item.subtitle}
+              </Text>
+            </View>
+            <Ionicons name="open-outline" size={18} color={theme.subtext} />
+          </Pressable>
+        ))}
+      </SectionCard>
+
       <SectionCard theme={theme} title={isTraditionalChinese ? '關於' : 'About'}>
         <Text style={[styles.aboutText, { color: theme.text }]}>
           {isTraditionalChinese
@@ -231,7 +294,7 @@ export default function ProfileScreen({ navigation }: any) {
           <Text style={[styles.infoLabel, { color: theme.subtext }]}>
             {isTraditionalChinese ? '版本' : 'Version'}
           </Text>
-          <Text style={[styles.infoValue, { color: theme.text }]}>version 3.6.0</Text>
+          <Text style={[styles.infoValue, { color: theme.text }]}>version 3.6.2</Text>
         </View>
       </SectionCard>
 

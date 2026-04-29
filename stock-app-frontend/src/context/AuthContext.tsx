@@ -12,6 +12,7 @@ import type {
   User,
 } from '@supabase/supabase-js';
 import { hasSupabaseConfig, supabase } from '../lib/supabase';
+import { AUTH_EMAIL_REDIRECT_URL } from '../config';
 
 const AUTH_RESTORE_TIMEOUT_MS = 4_000;
 
@@ -217,6 +218,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const { data, error } = await supabase.auth.signUp({
         email,
         password,
+        options: {
+          emailRedirectTo: AUTH_EMAIL_REDIRECT_URL,
+        },
       });
 
       if (error) {

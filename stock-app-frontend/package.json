@@ -18,6 +18,8 @@
     "@supabase/supabase-js": "^2.103.3",
     "axios": "^1.15.0",
     "expo": "^54",
+    "expo-linking": "~8.0.11",
+    "expo-navigation-bar": "~5.0.10",
     "expo-splash-screen": "~31.0.13",
     "react": "19.1.0",
     "react-dom": "19.1.0",
